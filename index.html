@@ -41,11 +41,12 @@ button:active{transform:translateY(1px)}
 </style>
 </head>
 <body>
-<header><h1>Diachrone Terrain <small>· Pelles</small></h1><button id="bDrive" title="Google Drive">☁</button><span id="gps">GPS…</span></header>
+<header><h1>Diachrone Terrain <small>· v162</small></h1><button id="bDrive" title="Google Drive">☁</button><span id="gps">GPS…</span></header>
 <main>
   <div id="panneau"></div>
   <div class="carte-app"><div id="app"></div></div>
-  <p class="aide">Les pelles et leurs photos restent sur ce téléphone jusqu'à l'envoi. « Envoyer au bureau » dépose les pelles sur Google Drive si le téléphone est lié (☁), sinon crée un fichier .json (photos comprises) à t'envoyer par mail ou à déposer dans le dossier de l'affaire ; dans Diachrone, onglet « Pelles » : « Importer du terrain (.json) ». La position de chaque pelle est relevée par le GPS du téléphone à la prise de la photo (le navigateur ne transmet pas la position enregistrée dans les photos) : prends les photos depuis le trou.</p>
+  <div id="plus"></div>
+  <p class="aide">Les pelles, les photos du site et les positions des sondages restent sur ce téléphone jusqu'à l'envoi. « Envoyer au bureau » dépose le tout sur Google Drive si le téléphone est lié (☁), sinon crée un fichier .json (photos comprises) à t'envoyer par mail ou à déposer dans le dossier de l'affaire ; dans Diachrone, onglet « Pelles » : « Importer du terrain (.json) ». La position de chaque pelle est relevée par le GPS du téléphone à la prise de la photo (le navigateur ne transmet pas la position enregistrée dans les photos) : prends les photos depuis le trou.</p>
 </main>
 <div id="bas"><button id="bEnvoi">Envoyer au bureau</button><button id="bChantiers" class="ghost">Chantiers</button></div>
 <script>
@@ -257,7 +258,7 @@ async function sauveMaintenant(){ clearTimeout(tSauve); try{ await DB.put("chant
 async function chantiers(){ try{ return (await DB.tous("chantiers")).sort((a,b)=>(b.modifie||0)-(a.modifie||0)); }catch(e){ return []; } }
 async function bascule(id){ await sauveMaintenant(); const c=await DB.get("chantiers",id); if(!c) return; C=normaliseChantier(c); await DB.put("meta",C.id,"courant"); OUVERT=null; signale(); rendu(); }
 async function nouveauChantier(o){ await sauveMaintenant(); C=nouveau(o); OUVERT=null; sauve(); rendu(); return C; }
-async function supprimeChantier(id){ const c=await DB.get("chantiers",id); if(!c) return; for(const p of c.items||[]) for(const ph of p.photos||[]) if(ph) oubliePhoto(ph.id); await DB.del("chantiers",id); }
+async function supprimeChantier(id){ const c=await DB.get("chantiers",id); if(!c) return; for(const p of c.items||[]) for(const ph of p.photos||[]) if(ph) oubliePhoto(ph.id); for(const z of c.zig||[]) oubliePhoto(z.id); await DB.del("chantiers",id); }
 
 /* ---------- pelles ---------- */
 function prochainNum(){ let m=0; for(const p of C.items){ const k=/^PM\s*(\d+)$/i.exec(String(p.num||"").trim()); if(k) m=Math.max(m,+k[1]); } return "PM"+(m+1); }
@@ -324,6 +325,7 @@ async function exporteJson(){
   await sauveMaintenant();
   const c=JSON.parse(JSON.stringify(C)); c.format=FORMAT; c.exporte=new Date().toISOString();
   for(const p of c.items) for(const ph of p.photos) if(ph){ const b=await blobDe(ph.id); if(b) ph.jpeg=await b64De(b); }
+  for(const z of c.zig||[]){ const b=await blobDe(z.id); if(b) z.jpeg=await b64De(b); }                     // v162 : photos du site (ZIG)
   return new File([JSON.stringify(c)],nomFichier("json"),{type:"application/json"});
 }
 async function lisJson(texte){
@@ -332,6 +334,8 @@ async function lisJson(texte){
     const c=normaliseChantier(Object.assign({},d,{id:d.id||uid()}));
     for(const p of c.items) for(let k=0;k<2;k++){ const ph=p.photos[k]; if(!ph) continue;
       const src=(d.items.find(q=>q.id===p.id)||{photos:[]}).photos[k]; if(src&&src.jpeg){ const id=uid(); await rangePhoto(id,blobDeB64(src.jpeg)); ph.id=id; } delete ph.jpeg; }
+    c.zig=(d.zig||[]).map(z=>Object.assign({},z)); for(const z of c.zig){ if(z.jpeg){ const id=uid(); await rangePhoto(id,blobDeB64(z.jpeg)); z.id=id; } delete z.jpeg; }
+    c.points=(d.points||[]).map(p=>Object.assign({},p));
     return c; }
   if(d && Array.isArray(d.sondages)){                              // ancienne app terrain « COUPES_PELLE »
     const c=nouveau({date:/^\d{4}-\d\d-\d\d$/.test(d.date||"")?d.date:auj(), dateAuto:false, outil:d.outil||"Pelle 3 t", dossier:d.ref||"", objet:d.objet||"", commune:String(d.ville||"").replace(/\s*\(\d+\)\s*$/,""), client:d.client||""});
@@ -575,7 +579,8 @@ async function monte(host,opt){ H=host; OPT=opt||{}; styles(); H.classList.add("
 return { FORMAT, LITHOS, TENUES, FINS, OUTILS, DESC, GPS, exifLit, estHeic, normalise, num, fr, dateFr, distM, auj,
   get C(){ return C; }, demarre, monte, rendu, renduListe, majCarte, ouvre, etat, sauve, sauveMaintenant, chantiers, bascule, nouveauChantier, supprimeChantier,
   ajoute, retire, renumerote, place, ajoutePhoto, retirePhoto, importePhotos, exporteJson, lisJson, importeJson, partage, resume, nomFichier,
-  blobDe, urlDe, eauDe, verifie, ecoute:f=>ecouteurs.add(f), get ouvert(){ return OUVERT; } };
+  blobDe, urlDe, eauDe, verifie, ecoute:f=>ecouteurs.add(f), get ouvert(){ return OUVERT; },
+  uid, rangePhoto, oubliePhoto, b64De, blobDeB64, choisitFichier };
 })();
 
 </script>
@@ -615,7 +620,7 @@ async function drvEnvoie(o,blob,progres){
   await PEL.monte($("app"),{mobile:true, champsChantier:true, actions:[{lib:"Ouvrir un fichier…",f:ouvre}]});
   PEL.GPS.demarre(); gpsAff(PEL.GPS.der);
   async function envoie(){
-    const C=PEL.C; if(!C.items.length){ st("Aucune pelle à envoyer.","err"); return; }
+    const C=PEL.C; if(!C.items.length && !(C.zig||[]).length && !(C.points||[]).length){ st("Rien à envoyer : ni pelle, ni photo du site, ni position de sondage.","err"); return; }
     const manque=C.items.filter(p=>PEL.verifie(p).length).map(p=>p.num);
     $("bEnvoi").disabled=true; st("Préparation du fichier (photos comprises)…");
     try{ const f=await PEL.exporteJson();
@@ -662,6 +667,179 @@ async function drvEnvoie(o,blob,progres){
   document.addEventListener("visibilitychange",()=>{ if(document.hidden){ PEL.sauveMaintenant(); PEL.GPS.arrete(); } else PEL.GPS.demarre(); });
   if("serviceWorker" in navigator && location.protocol==="https:") navigator.serviceWorker.register("sw.js").catch(()=>{});
 })();
+</script>
+<script>
+/* ===== Diachrone Terrain v162 (02/12/2026) — photos du site (ZIG) avec GPS + boussole, position des sondages =====
+   Demandes : « prendre les photos de la ZIG directement sur l'application de terrain, ainsi plus d'erreur lorsqu'elles sont
+   intégrées au rapport et gain de temps » ; « prendre les points de localisation de l'ensemble des sondages avec mon téléphone ».
+   - Photos du site : viseur dans la page (la page reste au premier plan : le cap de la boussole et la position GPS sont
+     relevés à l'instant du déclenchement ; l'appareil photo du téléphone, lui, n'enregistre pas la direction). Chaque photo
+     part avec les pelles ; dans Diachrone elle arrive dans l'onglet ZIG et les numéros des repères se posent d'office.
+   - Position des sondages : relevé de 15 s par sondage (moyenne pondérée des mesures GPS, précision et dispersion affichées),
+     nommé PD1, PS1, RF1… ; repris dans Diachrone comme un relevé GPS (même nom = position remplacée). */
+(function(){ "use strict";
+const $=id=>document.getElementById(id), X=s=>String(s??"").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
+const st=(m,c)=>PEL.etat(m,c);
+const DECL=3;                                   // nord géographique ≈ nord magnétique + 3° (Alpes du Nord, 2026)
+const CHAMP=64;                                 // champ du grand côté de l'image (objectif principal, ≈ 26 mm), en degrés
+const ROSE=["Nord","Nord-Est","Est","Sud-Est","Sud","Sud-Ouest","Ouest","Nord-Ouest"], rose=c=>ROSE[Math.round(c/45)%8];
+const TYPES=[["PD","pénétromètre dynamique"],["PS","pénétromètre statique"],["PM","pelle"],["RF","reconnaissance de fondation"],["T","tarière"],["SC","carottage"],["SP","pressiomètre"],["F","forage"],["PZ","piézomètre"]];
+const DUREE=15000;
+
+/* ---------- boussole : direction de visée de l'appareil photo arrière ---------- */
+const CAP={ on:false, L:[], yUp:1, xUp:0, src:"",
+  _maj(e){ const a=e.alpha, b=e.beta, g=e.gamma, r=Math.PI/180; let h=null;
+    if(b!=null && g!=null){ this.yUp=Math.sin(b*r); this.xUp=-Math.cos(b*r)*Math.sin(g*r); }
+    if(typeof e.webkitCompassHeading==="number" && e.webkitCompassHeading>=0){ h=e.webkitCompassHeading; this.src="iOS"; }
+    else if(e.absolute===true && a!=null && b!=null && g!=null){
+      const cA=Math.cos(a*r), sA=Math.sin(a*r), cB=Math.cos(b*r), sB=Math.sin(b*r), cG=Math.cos(g*r), sG=Math.sin(g*r);
+      const dE=-(cG*sA*sB+cA*sG), dN=-(sA*sG-cA*cG*sB);                    // axe de visée (−z de l'appareil), repère est / nord
+      h=(Math.hypot(dE,dN)>0.35 ? Math.atan2(dE,dN) : Math.atan2(-cB*sA,cA*cB))/r;   // téléphone à plat : direction du haut de l'écran
+      this.src="boussole"; }
+    if(h==null) return; h=((h+DECL)%360+360)%360; const t=Date.now();
+    this.L.push({t, s:Math.sin(h*r), c:Math.cos(h*r)}); while(this.L.length && this.L[0].t<t-700) this.L.shift(); },
+  async demarre(){
+    // iPhone : autorisation à demander sur un geste ; ailleurs (Android) la demande n'existe pas ou est accordée d'office — on écoute dans tous les cas
+    try{ if(typeof DeviceOrientationEvent!=="undefined" && typeof DeviceOrientationEvent.requestPermission==="function") this.perm=await DeviceOrientationEvent.requestPermission(); }catch(e){ this.perm="erreur"; }
+    if(!this.on){ this.on=true; const f=e=>this._maj(e);
+      window.addEventListener("deviceorientationabsolute",f,true);
+      window.addEventListener("deviceorientation",e=>{ if(typeof e.webkitCompassHeading==="number" || e.absolute===true) f(e); else if(e.beta!=null && e.gamma!=null){ const r=Math.PI/180; CAP.yUp=Math.sin(e.beta*r); CAP.xUp=-Math.cos(e.beta*r)*Math.sin(e.gamma*r); } },true); }
+    return true; },
+  val(){ const t=Date.now(), L=this.L.filter(q=>q.t>=t-1500); if(!L.length) return null;
+    let s=0,c=0; for(const q of L){ s+=q.s; c+=q.c; } return ((Math.atan2(s,c)*180/Math.PI)%360+360)%360; },
+  // quarts de tour (sens horaire) à appliquer à l'image pour que le haut du monde soit en haut (téléphone tenu en paysage, écran verrouillé en portrait)
+  quarts(){ const sa=((screen.orientation&&screen.orientation.angle)||0)%360, y=this.yUp, x=this.xUp;
+    const U=sa===90?x:sa===180?-y:sa===270?-x:y, R=sa===90?-y:sa===180?-x:sa===270?y:x;
+    if(Math.max(Math.abs(U),Math.abs(R))<0.35) return 0;
+    if(Math.abs(U)>=Math.abs(R)) return U>=0?0:2; return R>0?3:1; } };
+
+/* ---------- données du chantier ---------- */
+const C=()=>PEL.C, zig=()=>(C().zig=C().zig||[]), pts=()=>(C().points=C().points||[]);
+function heure(t){ const d=new Date(t||Date.now()), z=n=>String(n).padStart(2,"0"); return z(d.getHours())+"h"+z(d.getMinutes())+"m"+z(d.getSeconds()); }
+function prochain(type){ let m=0; const re=new RegExp("^"+type+"\\s*(\\d+)$","i");
+  for(const p of pts()){ const k=re.exec(String(p.nom||"").trim()); if(k) m=Math.max(m,+k[1]); }
+  if(type==="PM") for(const p of C().items||[]){ const k=re.exec(String(p.num||"").trim()); if(k) m=Math.max(m,+k[1]); }
+  return type+(m+1); }
+
+/* ---------- viseur ---------- */
+let V=null;
+async function viseur(){
+  if(V) return; await CAP.demarre(); PEL.GPS.demarre();
+  let flux=null;
+  try{ flux=await navigator.mediaDevices.getUserMedia({audio:false, video:{facingMode:{ideal:"environment"}, width:{ideal:2560}, height:{ideal:1440}}}); }
+  catch(e){ return secours(); }
+  const h=document.createElement("div"); h.id="tzViseur";
+  h.innerHTML='<video playsinline autoplay muted></video>'+
+    '<div class="tzHaut"><b id="tzCap">cap …</b><span id="tzGps">GPS …</span></div>'+
+    '<div class="tzMire"></div>'+
+    '<div class="tzBas"><button id="tzFermer" class="ghost">Terminer</button><button id="tzClic" aria-label="Prendre la photo"></button><span id="tzN"></span></div>'+
+    '<div class="tzAide">Vise ce qui borde le site (un côté par photo) puis déclenche. Cap incohérent : décris un 8 avec le téléphone.</div>';
+  document.body.appendChild(h);
+  const v=h.querySelector("video"); v.srcObject=flux; try{ await v.play(); }catch(e){}
+  const maj=()=>{ const c=CAP.val(), g=PEL.GPS.moyenne&&PEL.GPS.moyenne();
+    $("tzCap").textContent=c==null?"boussole indisponible":Math.round(c)+"° "+rose(c);
+    $("tzGps").textContent=g?"GPS ±"+Math.round(g.acc)+" m":"GPS …"; $("tzN").textContent=zig().length?zig().length+" photo"+(zig().length>1?"s":""):""; };
+  V={h, flux, v, tic:setInterval(maj,250)}; maj();
+  $("tzFermer").onclick=ferme; $("tzClic").onclick=declenche; }
+function ferme(){ if(!V) return; clearInterval(V.tic); try{ V.flux.getTracks().forEach(t=>t.stop()); }catch(e){} V.h.remove(); V=null; rendu(); }
+function tourne(src,q){ if(!q) return src; const W=src.width, H=src.height, c=document.createElement("canvas"), x=(c.width=q===2?W:H, c.height=q===2?H:W, c.getContext("2d"));
+  if(q===1){ x.translate(H,0); x.rotate(Math.PI/2); } else if(q===2){ x.translate(W,H); x.rotate(Math.PI); } else { x.translate(0,W); x.rotate(-Math.PI/2); }
+  x.drawImage(src,0,0); return c; }
+async function enregistre(cv, cap, capSrc){
+  const k=Math.min(1,2000/Math.max(cv.width,cv.height)); let c=cv;
+  if(k<1){ c=document.createElement("canvas"); c.width=Math.round(cv.width*k); c.height=Math.round(cv.height*k); const x=c.getContext("2d"); x.imageSmoothingQuality="high"; x.drawImage(cv,0,0,c.width,c.height); }
+  const blob=await new Promise((res,rej)=>c.toBlob(b=>b?res(b):rej(new Error("photo non enregistrée")),"image/jpeg",0.88));
+  const id=PEL.uid(); await PEL.rangePhoto(id,blob);
+  const g=PEL.GPS.moyenne&&PEL.GPS.moyenne(), t=Date.now(), w=c.width, hh=c.height;
+  const champ=w>=hh?CHAMP:2*Math.atan(Math.tan(CHAMP*Math.PI/360)*w/hh)*180/Math.PI;
+  const z={id, w, h:hh, t, nom:"ZIG_"+heure(t)+".jpg", note:"", champ:Math.round(champ*10)/10};
+  if(cap!=null){ z.cap=Math.round(cap*10)/10; z.capSrc=capSrc||"boussole"; }
+  if(g && g.acc<=60){ z.lat=g.lat; z.lon=g.lon; z.acc=Math.round(g.acc); }
+  zig().push(z); PEL.sauve(); return z; }
+async function declenche(){ if(!V || V.occupe) return; V.occupe=true;
+  try{ const v=V.v, W=v.videoWidth, H=v.videoHeight; if(!W||!H) throw new Error("image de l'appareil photo pas encore prête");
+    const cap=CAP.val(), q=CAP.quarts(), c=document.createElement("canvas"); c.width=W; c.height=H; c.getContext("2d").drawImage(v,0,0,W,H);
+    V.h.classList.add("tzFlash"); setTimeout(()=>V&&V.h.classList.remove("tzFlash"),160);
+    const z=await enregistre(tourne(c,q),cap,"boussole");
+    st("Photo du site enregistrée"+(z.cap!=null?" — regard vers le "+rose(z.cap)+" ("+Math.round(z.cap)+"°)":" — sans direction (boussole indisponible)")+(z.lat!=null?", position ±"+z.acc+" m":", sans position GPS")+".", z.cap!=null?"ok":""); }
+  catch(e){ st("Photo non prise : "+(e.message||e),"err"); }
+  finally{ if(V) V.occupe=false; } }
+// sans accès à la caméra dans la page : appareil photo du téléphone, cap relevé au moment de l'appui (viser avant d'appuyer)
+async function secours(){ const cap=CAP.val();
+  st("Appareil photo du téléphone : la direction retenue est celle du téléphone au moment où tu as appuyé.");
+  const fs=await PEL.choisitFichier(true,false); if(!fs.length) return;
+  try{ const n=await PEL.normalise(fs[0],await fs[0].arrayBuffer(),2000), bmp=await createImageBitmap(n.blob), c=document.createElement("canvas"); c.width=bmp.width; c.height=bmp.height; c.getContext("2d").drawImage(bmp,0,0);
+    const z=await enregistre(c,cap,"avant la prise"); st("Photo du site enregistrée"+(z.cap!=null?" — direction relevée à l'appui ("+Math.round(z.cap)+"° "+rose(z.cap)+"), à vérifier":"")+".","ok"); }
+  catch(e){ st("Photo non lue : "+(e.message||e),"err"); }
+  rendu(); }
+
+/* ---------- position d'un sondage : 15 s de mesures GPS ---------- */
+let R=null;
+function moyenne(L){ if(!L.length) return null; const best=Math.min(...L.map(g=>g.acc)); let K=L.filter(g=>g.acc<=Math.max(2*best,best+5));
+  const moy=A=>{ let sw=0,la=0,lo=0; for(const g of A){ const w=1/Math.max(1,g.acc*g.acc); sw+=w; la+=g.lat*w; lo+=g.lon*w; } return {lat:la/sw, lon:lo/sw}; };
+  let m=moy(K); const d=K.map(g=>PEL.distM(g,m)).sort((a,b)=>a-b), med=d[Math.floor(d.length/2)]||0;
+  if(K.length>=5){ const K2=K.filter(g=>PEL.distM(g,m)<=Math.max(2.5*med,2)); if(K2.length>=3){ K=K2; m=moy(K); } }
+  const disp=Math.sqrt(K.reduce((s,g)=>s+PEL.distM(g,m)**2,0)/K.length);
+  return {lat:m.lat, lon:m.lon, acc:Math.round(best), n:K.length, disp:Math.round(disp*10)/10}; }
+function releve(nom, remplace){ if(R) return; nom=String(nom||"").trim().toUpperCase(); if(!nom){ st("Donne un nom au sondage (PD1, RF1…).","err"); return; }
+  if(!PEL.GPS.dispo()){ st("GPS indisponible sur ce téléphone (page à ouvrir en https, localisation autorisée).","err"); return; }
+  PEL.GPS.demarre(); const L=[], f=g=>{ if(g) L.push(g); }; PEL.GPS.abonnes.add(f); if(PEL.GPS.der && Date.now()-PEL.GPS.der.t<3000) L.push(PEL.GPS.der);
+  const t0=Date.now(); R={nom, tic:setInterval(()=>{ const r=Math.max(0,Math.ceil((DUREE-(Date.now()-t0))/1000)), m=moyenne(L);
+      const e=$("tzRel"); if(e) e.textContent="Relevé de "+nom+" : "+r+" s — "+L.length+" mesure"+(L.length>1?"s":"")+(m?", ±"+m.acc+" m":"")+". Ne bouge pas.";
+      if(Date.now()-t0>=DUREE){ clearInterval(R.tic); PEL.GPS.abonnes.delete(f); R=null; const m2=moyenne(L);
+        if(!m2){ st(nom+" : aucune position reçue en 15 s (ciel dégagé ? localisation activée ?).","err"); rendu(); return; }
+        const p={id:PEL.uid(), nom, lat:m2.lat, lon:m2.lon, acc:m2.acc, n:m2.n, disp:m2.disp, t:Date.now()};
+        const i=pts().findIndex(q=>String(q.nom).toUpperCase()===nom); if(i>=0) pts()[i]=p; else pts().push(p);
+        PEL.sauve(); st(nom+" relevé : ±"+m2.acc+" m ("+m2.n+" mesures, dispersion "+String(m2.disp).replace(".",",")+" m)."+(m2.acc>10?" Précision moyenne : recommence à l'écart des bâtiments et de la machine si possible.":""), m2.acc<=10?"ok":""); rendu(); } },500)};
+  rendu(); }
+
+/* ---------- affichage ---------- */
+let typeSel="PD";
+function rendu(){ const h=$("plus"); if(!h || !PEL.C) return;
+  const Z=zig(), P=pts(), nomDef=prochain(typeSel);
+  h.innerHTML='<div class="carte-app"><div class="tzTitre"><b>Photos du site (ZIG)</b><button id="tzPhoto">📷 Photographier le site</button></div>'+
+    '<div class="aide" style="margin:4px 0 8px">Une photo par côté (Nord, Est, Sud, Ouest) et le bâti du site. La position et la direction de chaque photo sont enregistrées : dans Diachrone, les numéros de la ZIG se posent tout seuls.</div>'+
+    (Z.length?'<div class="tzGrille">'+Z.map((z,i)=>'<div class="tzPh"><img data-ph="'+X(z.id)+'" alt=""><div class="tzLeg">'+(z.cap!=null?'<b>'+X(rose(z.cap))+'</b> '+Math.round(z.cap)+'°'+(z.capSrc==="avant la prise"?' ?':''):'sans direction')+(z.lat!=null?' · ±'+z.acc+' m':' · sans GPS')+'</div>'+
+        '<input data-zn="'+i+'" value="'+X(z.note||"")+'" placeholder="Ce qu’on voit (facultatif)"><button class="ghost tzX" data-zx="'+i+'" aria-label="Retirer">✕</button></div>').join("")+'</div>':'')+
+    '</div>'+
+    '<div class="carte-app"><div class="tzTitre"><b>Position des sondages</b></div>'+
+    '<div class="aide" style="margin:4px 0 8px">Pose le téléphone sur le sondage, écran vers le ciel, puis « Relever » : 15 s de mesures, moyenne retenue. Les pelles sont déjà placées par leurs photos ; un relevé au même nom (PM1) remplace leur position.</div>'+
+    '<div class="tzLigne"><select id="tzType">'+TYPES.map(t=>'<option value="'+t[0]+'"'+(t[0]===typeSel?' selected':'')+'>'+t[0]+' — '+X(t[1])+'</option>').join("")+'</select>'+
+      '<input id="tzNom" value="'+X(nomDef)+'" autocapitalize="characters" autocorrect="off" spellcheck="false"><button id="tzRelever"'+(R?' disabled':'')+'>📍 Relever</button></div>'+
+    (R?'<div id="tzRel" class="status">Relevé de '+X(R.nom)+'…</div>':'')+
+    (P.length?P.map((p,i)=>'<div class="ch"><span><b>'+X(p.nom)+'</b> — ±'+p.acc+' m ('+p.n+' mesure'+(p.n>1?'s':'')+(p.disp!=null?', dispersion '+String(p.disp).replace(".",",")+' m':'')+')</span><button class="ghost" data-pr="'+i+'"'+(R?' disabled':'')+'>↻</button><button class="ghost" data-px="'+i+'">✕</button></div>').join(""):'')+
+    '</div>';
+  for(const im of h.querySelectorAll("img[data-ph]")) PEL.urlDe(im.dataset.ph).then(u=>{ if(u) im.src=u; });
+  $("tzPhoto").onclick=viseur;
+  $("tzType").onchange=e=>{ typeSel=e.target.value; $("tzNom").value=prochain(typeSel); };
+  $("tzRelever").onclick=()=>releve($("tzNom").value);
+  h.querySelectorAll("[data-zn]").forEach(i=>i.onchange=()=>{ const z=zig()[+i.dataset.zn]; if(z){ z.note=i.value.trim(); PEL.sauve(true); } });
+  h.querySelectorAll("[data-zx]").forEach(b=>b.onclick=()=>{ const i=+b.dataset.zx, z=zig()[i]; if(!z || !confirm("Retirer cette photo du site ?")) return; PEL.oubliePhoto(z.id); zig().splice(i,1); PEL.sauve(); rendu(); });
+  h.querySelectorAll("[data-pr]").forEach(b=>b.onclick=()=>{ const p=pts()[+b.dataset.pr]; if(p) releve(p.nom,true); });
+  h.querySelectorAll("[data-px]").forEach(b=>b.onclick=()=>{ const i=+b.dataset.px; if(!confirm("Retirer la position de "+pts()[i].nom+" ?")) return; pts().splice(i,1); PEL.sauve(); rendu(); }); }
+
+/* ---------- styles, branchement ---------- */
+const css=document.createElement("style"); css.textContent=
+  ".tzTitre{display:flex;align-items:center;gap:10px}.tzTitre b{flex:1}"+
+  ".tzGrille{display:grid;grid-template-columns:repeat(2,1fr);gap:8px}.tzPh{position:relative;border:1px solid var(--line);border-radius:8px;overflow:hidden;background:#fff}"+
+  ".tzPh img{display:block;width:100%;aspect-ratio:4/3;object-fit:cover;background:#dde}.tzLeg{font-size:12.5px;padding:4px 6px 0}.tzPh input{width:100%;border:0;border-top:1px solid var(--line-soft);padding:6px;font-size:13px;margin-top:4px}"+
+  ".tzX{position:absolute;top:4px;right:4px;padding:2px 8px;background:rgba(255,255,255,.9)}"+
+  ".tzLigne{display:flex;gap:8px;margin:0 0 8px}.tzLigne select{flex:1.4;min-width:0}.tzLigne input{flex:1;min-width:0;text-transform:uppercase}"+
+  "#tzViseur{position:fixed;inset:0;z-index:50;background:#000;color:#fff;display:flex;flex-direction:column}#tzViseur video{flex:1;min-height:0;width:100%;object-fit:contain;background:#000}"+
+  ".tzHaut{position:absolute;top:0;left:0;right:0;display:flex;justify-content:space-between;align-items:center;padding:calc(env(safe-area-inset-top) + 10px) 14px 10px;background:linear-gradient(rgba(0,0,0,.6),rgba(0,0,0,0));font-size:15px}.tzHaut b{font-size:24px}"+
+  ".tzMire{position:absolute;left:50%;top:calc(50% - 40px);width:2px;height:40px;background:rgba(255,255,255,.7);transform:translateX(-1px)}"+
+  ".tzBas{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:12px 18px calc(env(safe-area-inset-bottom) + 14px);background:#000}.tzBas span{min-width:76px;text-align:right;font-size:14px}"+
+  "#tzClic{width:72px;height:72px;border-radius:50%;border:5px solid #fff;background:#E53935;padding:0}#tzClic:active{background:#fff}#tzFermer{min-width:76px;color:#fff;border-color:#fff;background:transparent}"+
+  ".tzAide{position:absolute;left:0;right:0;bottom:calc(env(safe-area-inset-bottom) + 108px);text-align:center;font-size:12.5px;padding:0 16px;color:rgba(255,255,255,.85);text-shadow:0 1px 2px #000}"+
+  ".tzFlash video{filter:brightness(2.2)}";
+document.head.appendChild(css);
+let sigPrec=""; const sig=()=>PEL.C?PEL.C.id+"|"+zig().length+"|"+pts().length+"|"+(PEL.C.items||[]).length:"";
+PEL.ecoute(()=>{ if(V || R) return; const s=sig(); if(s!==sigPrec){ sigPrec=s; rendu(); } });
+for(const k of ["bascule","nouveauChantier","importeJson","supprimeChantier"]){ const o=PEL[k]; if(typeof o==="function") PEL[k]=async function(){ const r=await o.apply(PEL,arguments); try{ rendu(); }catch(e){} return r; }; }
+window.TZ={rendu, CAP, viseur, releve, moyenne, enregistre, tourne};
+const pret=()=>{ if(PEL.C) rendu(); else setTimeout(pret,150); }; pret();
+})();
+
 </script>
 </body>
 </html>
