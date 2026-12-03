@@ -41,7 +41,7 @@ button:active{transform:translateY(1px)}
 </style>
 </head>
 <body>
-<header><h1>Diachrone Terrain <small>· v162</small></h1><button id="bDrive" title="Google Drive">☁</button><span id="gps">GPS…</span></header>
+<header><h1>Diachrone Terrain <small>· v167</small></h1><button id="bDrive" title="Google Drive">☁</button><span id="gps">GPS…</span></header>
 <main>
   <div id="panneau"></div>
   <div class="carte-app"><div id="app"></div></div>
@@ -669,7 +669,9 @@ async function drvEnvoie(o,blob,progres){
 })();
 </script>
 <script>
-/* ===== Diachrone Terrain v162 (02/12/2026) — photos du site (ZIG) avec GPS + boussole, position des sondages =====
+/* ===== Diachrone Terrain v167 (03/12/2026) — photo de couverture du rapport : ★ sur une photo du site, ou « ★ Couverture » dans le viseur
+   avant de déclencher. Une seule photo ; marque « couverture » transmise à Diachrone avec les photos (page de garde du rapport Word). =====
+   ===== Diachrone Terrain v162 (02/12/2026) — photos du site (ZIG) avec GPS + boussole, position des sondages =====
    Demandes : « prendre les photos de la ZIG directement sur l'application de terrain, ainsi plus d'erreur lorsqu'elles sont
    intégrées au rapport et gain de temps » ; « prendre les points de localisation de l'ensemble des sondages avec mon téléphone ».
    - Photos du site : viseur dans la page (la page reste au premier plan : le cap de la boussole et la position GPS sont
@@ -732,6 +734,7 @@ async function viseur(){
   h.innerHTML='<video playsinline autoplay muted></video>'+
     '<div class="tzHaut"><b id="tzCap">cap …</b><span id="tzGps">GPS …</span></div>'+
     '<div class="tzMire"></div>'+
+    '<button id="tzCouv" class="tzCouv" aria-pressed="false" title="La prochaine photo sera la photo de couverture du rapport">★ Couverture</button>'+
     '<div class="tzBas"><button id="tzFermer" class="ghost">Terminer</button><button id="tzClic" aria-label="Prendre la photo"></button><span id="tzN"></span></div>'+
     '<div class="tzAide">Vise ce qui borde le site (un côté par photo) puis déclenche. Cap incohérent : décris un 8 avec le téléphone.</div>';
   document.body.appendChild(h);
@@ -740,7 +743,11 @@ async function viseur(){
     $("tzCap").textContent=c==null?"boussole indisponible":Math.round(c)+"° "+rose(c);
     $("tzGps").textContent=g?"GPS ±"+Math.round(g.acc)+" m":"GPS …"; $("tzN").textContent=zig().length?zig().length+" photo"+(zig().length>1?"s":""):""; };
   V={h, flux, v, tic:setInterval(maj,250)}; maj();
-  $("tzFermer").onclick=ferme; $("tzClic").onclick=declenche; }
+  $("tzFermer").onclick=ferme; $("tzClic").onclick=declenche;
+  $("tzCouv").onclick=()=>{ if(!V) return; V.couv=!V.couv; const b=$("tzCouv"); b.classList.toggle("on",V.couv); b.setAttribute("aria-pressed",V.couv?"true":"false");
+    b.textContent=V.couv?"★ Couverture : prochaine photo":"★ Couverture"; }; }
+// photo de couverture du rapport : une seule (v167)
+function couverture(z,on){ for(const q of zig()) delete q.couverture; if(on && z) z.couverture=true; PEL.sauve(); }
 function ferme(){ if(!V) return; clearInterval(V.tic); try{ V.flux.getTracks().forEach(t=>t.stop()); }catch(e){} V.h.remove(); V=null; rendu(); }
 function tourne(src,q){ if(!q) return src; const W=src.width, H=src.height, c=document.createElement("canvas"), x=(c.width=q===2?W:H, c.height=q===2?H:W, c.getContext("2d"));
   if(q===1){ x.translate(H,0); x.rotate(Math.PI/2); } else if(q===2){ x.translate(W,H); x.rotate(Math.PI); } else { x.translate(0,W); x.rotate(-Math.PI/2); }
@@ -760,8 +767,9 @@ async function declenche(){ if(!V || V.occupe) return; V.occupe=true;
   try{ const v=V.v, W=v.videoWidth, H=v.videoHeight; if(!W||!H) throw new Error("image de l'appareil photo pas encore prête");
     const cap=CAP.val(), q=CAP.quarts(), c=document.createElement("canvas"); c.width=W; c.height=H; c.getContext("2d").drawImage(v,0,0,W,H);
     V.h.classList.add("tzFlash"); setTimeout(()=>V&&V.h.classList.remove("tzFlash"),160);
-    const z=await enregistre(tourne(c,q),cap,"boussole");
-    st("Photo du site enregistrée"+(z.cap!=null?" — regard vers le "+rose(z.cap)+" ("+Math.round(z.cap)+"°)":" — sans direction (boussole indisponible)")+(z.lat!=null?", position ±"+z.acc+" m":", sans position GPS")+".", z.cap!=null?"ok":""); }
+    const z=await enregistre(tourne(c,q),cap,"boussole"); const couv=!!V.couv;
+    if(couv){ couverture(z,true); V.couv=false; const b=$("tzCouv"); if(b){ b.classList.remove("on"); b.setAttribute("aria-pressed","false"); b.textContent="★ Couverture"; } }
+    st((couv?"Photo de couverture du rapport enregistrée":"Photo du site enregistrée")+(z.cap!=null?" — regard vers le "+rose(z.cap)+" ("+Math.round(z.cap)+"°)":" — sans direction (boussole indisponible)")+(z.lat!=null?", position ±"+z.acc+" m":", sans position GPS")+".", z.cap!=null?"ok":""); }
   catch(e){ st("Photo non prise : "+(e.message||e),"err"); }
   finally{ if(V) V.occupe=false; } }
 // sans accès à la caméra dans la page : appareil photo du téléphone, cap relevé au moment de l'appui (viser avant d'appuyer)
@@ -798,8 +806,9 @@ let typeSel="PD";
 function rendu(){ const h=$("plus"); if(!h || !PEL.C) return;
   const Z=zig(), P=pts(), nomDef=prochain(typeSel);
   h.innerHTML='<div class="carte-app"><div class="tzTitre"><b>Photos du site (ZIG)</b><button id="tzPhoto">📷 Photographier le site</button></div>'+
-    '<div class="aide" style="margin:4px 0 8px">Une photo par côté (Nord, Est, Sud, Ouest) et le bâti du site. La position et la direction de chaque photo sont enregistrées : dans Diachrone, les numéros de la ZIG se posent tout seuls.</div>'+
-    (Z.length?'<div class="tzGrille">'+Z.map((z,i)=>'<div class="tzPh"><img data-ph="'+X(z.id)+'" alt=""><div class="tzLeg">'+(z.cap!=null?'<b>'+X(rose(z.cap))+'</b> '+Math.round(z.cap)+'°'+(z.capSrc==="avant la prise"?' ?':''):'sans direction')+(z.lat!=null?' · ±'+z.acc+' m':' · sans GPS')+'</div>'+
+    '<div class="aide" style="margin:4px 0 8px">Une photo par côté (Nord, Est, Sud, Ouest) et le bâti du site. La position et la direction de chaque photo sont enregistrées : dans Diachrone, les numéros de la ZIG se posent tout seuls. <b>★</b> : photo de couverture du rapport (une seule).</div>'+
+    (Z.length?'<div class="tzCouvLigne">'+(Z.some(z=>z.couverture)?'★ Photo de couverture du rapport : <b>'+X((Z.find(z=>z.couverture).nom||"").replace(/\.jpe?g$/i,""))+'</b>':'Photo de couverture du rapport : pas encore choisie (touche ★ sur une photo)')+'</div>':'')+
+    (Z.length?'<div class="tzGrille">'+Z.map((z,i)=>'<div class="tzPh'+(z.couverture?' couv':'')+'"><img data-ph="'+X(z.id)+'" alt=""><button class="tzE'+(z.couverture?' on':'')+'" data-zc="'+i+'" aria-label="Photo de couverture du rapport" aria-pressed="'+(z.couverture?'true':'false')+'">★</button><div class="tzLeg">'+(z.cap!=null?'<b>'+X(rose(z.cap))+'</b> '+Math.round(z.cap)+'°'+(z.capSrc==="avant la prise"?' ?':''):'sans direction')+(z.lat!=null?' · ±'+z.acc+' m':' · sans GPS')+'</div>'+
         '<input data-zn="'+i+'" value="'+X(z.note||"")+'" placeholder="Ce qu’on voit (facultatif)"><button class="ghost tzX" data-zx="'+i+'" aria-label="Retirer">✕</button></div>').join("")+'</div>':'')+
     '</div>'+
     '<div class="carte-app"><div class="tzTitre"><b>Position des sondages</b></div>'+
@@ -814,6 +823,8 @@ function rendu(){ const h=$("plus"); if(!h || !PEL.C) return;
   $("tzType").onchange=e=>{ typeSel=e.target.value; $("tzNom").value=prochain(typeSel); };
   $("tzRelever").onclick=()=>releve($("tzNom").value);
   h.querySelectorAll("[data-zn]").forEach(i=>i.onchange=()=>{ const z=zig()[+i.dataset.zn]; if(z){ z.note=i.value.trim(); PEL.sauve(true); } });
+  h.querySelectorAll("[data-zc]").forEach(b=>b.onclick=()=>{ const z=zig()[+b.dataset.zc]; if(!z) return; const on=!z.couverture; couverture(z,on); rendu();
+    st(on?"Photo de couverture du rapport choisie (★) : elle ira sur la page de garde du rapport Word.":"Photo de couverture retirée : Diachrone choisira la meilleure vue générale.", on?"ok":""); });
   h.querySelectorAll("[data-zx]").forEach(b=>b.onclick=()=>{ const i=+b.dataset.zx, z=zig()[i]; if(!z || !confirm("Retirer cette photo du site ?")) return; PEL.oubliePhoto(z.id); zig().splice(i,1); PEL.sauve(); rendu(); });
   h.querySelectorAll("[data-pr]").forEach(b=>b.onclick=()=>{ const p=pts()[+b.dataset.pr]; if(p) releve(p.nom,true); });
   h.querySelectorAll("[data-px]").forEach(b=>b.onclick=()=>{ const i=+b.dataset.px; if(!confirm("Retirer la position de "+pts()[i].nom+" ?")) return; pts().splice(i,1); PEL.sauve(); rendu(); }); }
@@ -824,6 +835,9 @@ const css=document.createElement("style"); css.textContent=
   ".tzGrille{display:grid;grid-template-columns:repeat(2,1fr);gap:8px}.tzPh{position:relative;border:1px solid var(--line);border-radius:8px;overflow:hidden;background:#fff}"+
   ".tzPh img{display:block;width:100%;aspect-ratio:4/3;object-fit:cover;background:#dde}.tzLeg{font-size:12.5px;padding:4px 6px 0}.tzPh input{width:100%;border:0;border-top:1px solid var(--line-soft);padding:6px;font-size:13px;margin-top:4px}"+
   ".tzX{position:absolute;top:4px;right:4px;padding:2px 8px;background:rgba(255,255,255,.9)}"+
+  ".tzE{position:absolute;top:4px;left:4px;padding:1px 9px;font-size:19px;line-height:1.35;border-radius:8px;border:1px solid var(--line);background:rgba(255,255,255,.92);color:#8a949c}.tzE.on{background:#F5B301;border-color:#F5B301;color:#fff}"+
+  ".tzPh.couv{outline:3px solid #F5B301;outline-offset:-1px}.tzCouvLigne{font-size:13px;margin:0 0 8px;padding:6px 8px;border-radius:8px;background:var(--card2);border:1px solid var(--line-soft)}"+
+  ".tzCouv{position:absolute;right:12px;bottom:calc(env(safe-area-inset-bottom) + 136px);padding:7px 12px;border-radius:18px;border:1.5px solid rgba(255,255,255,.85);background:rgba(0,0,0,.45);color:#fff;font-size:14px}.tzCouv.on{background:#F5B301;border-color:#F5B301;color:#1b1b1b;font-weight:600}"+
   ".tzLigne{display:flex;gap:8px;margin:0 0 8px}.tzLigne select{flex:1.4;min-width:0}.tzLigne input{flex:1;min-width:0;text-transform:uppercase}"+
   "#tzViseur{position:fixed;inset:0;z-index:50;background:#000;color:#fff;display:flex;flex-direction:column}#tzViseur video{flex:1;min-height:0;width:100%;object-fit:contain;background:#000}"+
   ".tzHaut{position:absolute;top:0;left:0;right:0;display:flex;justify-content:space-between;align-items:center;padding:calc(env(safe-area-inset-top) + 10px) 14px 10px;background:linear-gradient(rgba(0,0,0,.6),rgba(0,0,0,0));font-size:15px}.tzHaut b{font-size:24px}"+
