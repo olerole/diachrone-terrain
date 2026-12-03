@@ -41,7 +41,7 @@ button:active{transform:translateY(1px)}
 </style>
 </head>
 <body>
-<header><h1>Diachrone Terrain <small>· v167</small></h1><button id="bDrive" title="Google Drive">☁</button><span id="gps">GPS…</span></header>
+<header><h1>Diachrone Terrain <small>· v170</small></h1><button id="bDrive" title="Google Drive">☁</button><span id="gps">GPS…</span></header>
 <main>
   <div id="panneau"></div>
   <div class="carte-app"><div id="app"></div></div>
@@ -532,7 +532,8 @@ async function photoDepuis(p,k,capture){
   etat("Photo "+(k+1)+" de "+p.num+" : préparation…"); const d0=C.date;
   try{ const ph=await ajoutePhoto(p,k,fs[0],{capture, sansGps:!OPT.mobile});
     if(C.date!==d0){ const di=H.querySelector('[data-ch="date"]'); if(di) di.value=C.date; }
-    etat(p.num+" — photo "+(k+1)+" enregistrée"+(ph.lat!=null?" ; position "+(ph.src==="photo"?"de la photo":"GPS du téléphone")+(ph.acc?" (±"+ph.acc+" m)":""):ph.gpsImprecis?" ; GPS trop imprécis (±"+ph.gpsImprecis+" m) : place la pelle sur la carte":" ; pas de position (photo sans GPS)")+".",ph.lat!=null?"ok":"");
+    const copie=(capture && window.TEL)?window.TEL.copie(fs[0],p.num+"-photo"+(k+1),ph.t):"";        // v170 : copie dans le téléphone
+    etat(p.num+" — photo "+(k+1)+" enregistrée"+(copie?" (copie dans le téléphone : Téléchargements › "+copie+")":"")+(ph.lat!=null?" ; position "+(ph.src==="photo"?"de la photo":"GPS du téléphone")+(ph.acc?" (±"+ph.acc+" m)":""):ph.gpsImprecis?" ; GPS trop imprécis (±"+ph.gpsImprecis+" m) : place la pelle sur la carte":" ; pas de position (photo sans GPS)")+".",ph.lat!=null?"ok":"");
   }catch(e){ etat("Photo non lue : "+(e.message||e),"err"); }
   majCarte(p,true); }
 function liaisons(){
@@ -669,6 +670,22 @@ async function drvEnvoie(o,blob,progres){
 })();
 </script>
 <script>
+/* ===== Diachrone Terrain v170 (03/12/2026) — « lorsque je prends des photos dans l'app de terrain, qu'elles s'enregistrent aussi dans le
+   téléphone, c'est indispensable » : chaque photo prise (viseur des photos du site, appareil photo des pelles) est aussi écrite dans le
+   dossier « Téléchargements » du téléphone, sous un nom parlant (« 2026-1300_PM1-photo1_20261203-143210.jpg »). Une photo choisie dans la
+   Galerie n'est pas recopiée (elle y est déjà). Réglage coché d'office dans la carte « Photos du site ». ===== */
+const TEL={ CLE:"diachrone.terrain.copieTel", n:0,
+  actif(){ try{ return localStorage.getItem(this.CLE)!=="0"; }catch(e){ return true; } },
+  regle(v){ try{ localStorage.setItem(this.CLE,v?"1":"0"); }catch(e){} },
+  ext(f){ const m=/\.(jpe?g|png|heic|heif|webp)$/i.exec((f&&f.name)||""); if(m) return m[1].toLowerCase().replace("jpeg","jpg");
+    const t=(f&&f.type)||""; return /png/.test(t)?"png":/hei[cf]/.test(t)?"heic":/webp/.test(t)?"webp":"jpg"; },
+  nom(prefixe,t,ext){ const d=new Date(t||Date.now()), z=n=>String(n).padStart(2,"0"), dos=String((PEL.C&&PEL.C.dossier)||"").replace(/[^\w-]+/g,"");
+    return (dos?dos+"_":"")+String(prefixe).replace(/[^\w-]+/g,"")+"_"+d.getFullYear()+z(d.getMonth()+1)+z(d.getDate())+"-"+z(d.getHours())+z(d.getMinutes())+z(d.getSeconds())+"."+(ext||"jpg"); },
+  copie(blob,prefixe,t){ if(!this.actif() || !blob) return "";
+    try{ const nom=this.nom(prefixe,t,this.ext(blob)), u=URL.createObjectURL(blob), a=document.createElement("a"); a.href=u; a.download=nom; a.rel="noopener"; a.style.display="none";
+      document.body.appendChild(a); a.click(); setTimeout(()=>{ a.remove(); URL.revokeObjectURL(u); },120000); this.n++; return nom; }
+    catch(e){ return ""; } } };
+window.TEL=TEL;
 /* ===== Diachrone Terrain v167 (03/12/2026) — photo de couverture du rapport : ★ sur une photo du site, ou « ★ Couverture » dans le viseur
    avant de déclencher. Une seule photo ; marque « couverture » transmise à Diachrone avec les photos (page de garde du rapport Word). =====
    ===== Diachrone Terrain v162 (02/12/2026) — photos du site (ZIG) avec GPS + boussole, position des sondages =====
@@ -752,7 +769,7 @@ function ferme(){ if(!V) return; clearInterval(V.tic); try{ V.flux.getTracks().f
 function tourne(src,q){ if(!q) return src; const W=src.width, H=src.height, c=document.createElement("canvas"), x=(c.width=q===2?W:H, c.height=q===2?H:W, c.getContext("2d"));
   if(q===1){ x.translate(H,0); x.rotate(Math.PI/2); } else if(q===2){ x.translate(W,H); x.rotate(Math.PI); } else { x.translate(0,W); x.rotate(-Math.PI/2); }
   x.drawImage(src,0,0); return c; }
-async function enregistre(cv, cap, capSrc){
+async function enregistre(cv, cap, capSrc, orig){
   const k=Math.min(1,2000/Math.max(cv.width,cv.height)); let c=cv;
   if(k<1){ c=document.createElement("canvas"); c.width=Math.round(cv.width*k); c.height=Math.round(cv.height*k); const x=c.getContext("2d"); x.imageSmoothingQuality="high"; x.drawImage(cv,0,0,c.width,c.height); }
   const blob=await new Promise((res,rej)=>c.toBlob(b=>b?res(b):rej(new Error("photo non enregistrée")),"image/jpeg",0.88));
@@ -762,14 +779,16 @@ async function enregistre(cv, cap, capSrc){
   const z={id, w, h:hh, t, nom:"ZIG_"+heure(t)+".jpg", note:"", champ:Math.round(champ*10)/10};
   if(cap!=null){ z.cap=Math.round(cap*10)/10; z.capSrc=capSrc||"boussole"; }
   if(g && g.acc<=60){ z.lat=g.lat; z.lon=g.lon; z.acc=Math.round(g.acc); }
-  zig().push(z); PEL.sauve(); return z; }
+  zig().push(z); PEL.sauve();
+  try{ if(window.TEL && window.TEL.actif()){ const b=orig||await new Promise(res=>cv.toBlob(res,"image/jpeg",0.92)); z.copie=window.TEL.copie(b,"SITE"+(V&&V.couv?"-couverture":""),t); } }catch(e){}
+  return z; }
 async function declenche(){ if(!V || V.occupe) return; V.occupe=true;
   try{ const v=V.v, W=v.videoWidth, H=v.videoHeight; if(!W||!H) throw new Error("image de l'appareil photo pas encore prête");
     const cap=CAP.val(), q=CAP.quarts(), c=document.createElement("canvas"); c.width=W; c.height=H; c.getContext("2d").drawImage(v,0,0,W,H);
     V.h.classList.add("tzFlash"); setTimeout(()=>V&&V.h.classList.remove("tzFlash"),160);
     const z=await enregistre(tourne(c,q),cap,"boussole"); const couv=!!V.couv;
     if(couv){ couverture(z,true); V.couv=false; const b=$("tzCouv"); if(b){ b.classList.remove("on"); b.setAttribute("aria-pressed","false"); b.textContent="★ Couverture"; } }
-    st((couv?"Photo de couverture du rapport enregistrée":"Photo du site enregistrée")+(z.cap!=null?" — regard vers le "+rose(z.cap)+" ("+Math.round(z.cap)+"°)":" — sans direction (boussole indisponible)")+(z.lat!=null?", position ±"+z.acc+" m":", sans position GPS")+".", z.cap!=null?"ok":""); }
+    st((couv?"Photo de couverture du rapport enregistrée":"Photo du site enregistrée")+(z.cap!=null?" — regard vers le "+rose(z.cap)+" ("+Math.round(z.cap)+"°)":" — sans direction (boussole indisponible)")+(z.lat!=null?", position ±"+z.acc+" m":", sans position GPS")+"."+(z.copie?" Copie dans le téléphone : Téléchargements › "+z.copie+".":""), z.cap!=null?"ok":""); }
   catch(e){ st("Photo non prise : "+(e.message||e),"err"); }
   finally{ if(V) V.occupe=false; } }
 // sans accès à la caméra dans la page : appareil photo du téléphone, cap relevé au moment de l'appui (viser avant d'appuyer)
@@ -777,7 +796,7 @@ async function secours(){ const cap=CAP.val();
   st("Appareil photo du téléphone : la direction retenue est celle du téléphone au moment où tu as appuyé.");
   const fs=await PEL.choisitFichier(true,false); if(!fs.length) return;
   try{ const n=await PEL.normalise(fs[0],await fs[0].arrayBuffer(),2000), bmp=await createImageBitmap(n.blob), c=document.createElement("canvas"); c.width=bmp.width; c.height=bmp.height; c.getContext("2d").drawImage(bmp,0,0);
-    const z=await enregistre(c,cap,"avant la prise"); st("Photo du site enregistrée"+(z.cap!=null?" — direction relevée à l'appui ("+Math.round(z.cap)+"° "+rose(z.cap)+"), à vérifier":"")+".","ok"); }
+    const z=await enregistre(c,cap,"avant la prise",fs[0]); st("Photo du site enregistrée"+(z.cap!=null?" — direction relevée à l'appui ("+Math.round(z.cap)+"° "+rose(z.cap)+"), à vérifier":"")+".","ok"); }
   catch(e){ st("Photo non lue : "+(e.message||e),"err"); }
   rendu(); }
 
@@ -810,6 +829,7 @@ function rendu(){ const h=$("plus"); if(!h || !PEL.C) return;
     (Z.length?'<div class="tzCouvLigne">'+(Z.some(z=>z.couverture)?'★ Photo de couverture du rapport : <b>'+X((Z.find(z=>z.couverture).nom||"").replace(/\.jpe?g$/i,""))+'</b>':'Photo de couverture du rapport : pas encore choisie (touche ★ sur une photo)')+'</div>':'')+
     (Z.length?'<div class="tzGrille">'+Z.map((z,i)=>'<div class="tzPh'+(z.couverture?' couv':'')+'"><img data-ph="'+X(z.id)+'" alt=""><button class="tzE'+(z.couverture?' on':'')+'" data-zc="'+i+'" aria-label="Photo de couverture du rapport" aria-pressed="'+(z.couverture?'true':'false')+'">★</button><div class="tzLeg">'+(z.cap!=null?'<b>'+X(rose(z.cap))+'</b> '+Math.round(z.cap)+'°'+(z.capSrc==="avant la prise"?' ?':''):'sans direction')+(z.lat!=null?' · ±'+z.acc+' m':' · sans GPS')+'</div>'+
         '<input data-zn="'+i+'" value="'+X(z.note||"")+'" placeholder="Ce qu’on voit (facultatif)"><button class="ghost tzX" data-zx="'+i+'" aria-label="Retirer">✕</button></div>').join("")+'</div>':'')+
+    '<label class="tzTel"><input type="checkbox" id="tzTel"'+(window.TEL&&window.TEL.actif()?' checked':'')+'><span>Enregistrer aussi chaque photo prise (site et pelles) dans le téléphone <span class="aide">— dossier « Téléchargements », visible dans la Galerie. Si Chrome demande d’autoriser les téléchargements, accepte.</span></span></label>'+
     '</div>'+
     '<div class="carte-app"><div class="tzTitre"><b>Position des sondages</b></div>'+
     '<div class="aide" style="margin:4px 0 8px">Pose le téléphone sur le sondage, écran vers le ciel, puis « Relever » : 15 s de mesures, moyenne retenue. Les pelles sont déjà placées par leurs photos ; un relevé au même nom (PM1) remplace leur position.</div>'+
@@ -820,6 +840,7 @@ function rendu(){ const h=$("plus"); if(!h || !PEL.C) return;
     '</div>';
   for(const im of h.querySelectorAll("img[data-ph]")) PEL.urlDe(im.dataset.ph).then(u=>{ if(u) im.src=u; });
   $("tzPhoto").onclick=viseur;
+  { const ct=$("tzTel"); if(ct) ct.onchange=()=>{ window.TEL.regle(ct.checked); st(ct.checked?"Chaque photo prise sera aussi enregistrée dans le téléphone (Téléchargements).":"Les photos prises ne seront plus copiées dans le téléphone : elles restent dans l’appli jusqu’à l’envoi.", ct.checked?"ok":""); }; }
   $("tzType").onchange=e=>{ typeSel=e.target.value; $("tzNom").value=prochain(typeSel); };
   $("tzRelever").onclick=()=>releve($("tzNom").value);
   h.querySelectorAll("[data-zn]").forEach(i=>i.onchange=()=>{ const z=zig()[+i.dataset.zn]; if(z){ z.note=i.value.trim(); PEL.sauve(true); } });
@@ -832,6 +853,7 @@ function rendu(){ const h=$("plus"); if(!h || !PEL.C) return;
 /* ---------- styles, branchement ---------- */
 const css=document.createElement("style"); css.textContent=
   ".tzTitre{display:flex;align-items:center;gap:10px}.tzTitre b{flex:1}"+
+  ".tzTel{display:flex;gap:9px;align-items:flex-start;font-size:13.5px;margin:10px 0 2px;padding:8px;border-radius:8px;background:var(--card2);border:1px solid var(--line-soft)}.tzTel input{width:20px;height:20px;margin-top:1px;flex:0 0 auto}"+
   ".tzGrille{display:grid;grid-template-columns:repeat(2,1fr);gap:8px}.tzPh{position:relative;border:1px solid var(--line);border-radius:8px;overflow:hidden;background:#fff}"+
   ".tzPh img{display:block;width:100%;aspect-ratio:4/3;object-fit:cover;background:#dde}.tzLeg{font-size:12.5px;padding:4px 6px 0}.tzPh input{width:100%;border:0;border-top:1px solid var(--line-soft);padding:6px;font-size:13px;margin-top:4px}"+
   ".tzX{position:absolute;top:4px;right:4px;padding:2px 8px;background:rgba(255,255,255,.9)}"+
