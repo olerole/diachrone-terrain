@@ -41,7 +41,7 @@ button:active{transform:translateY(1px)}
 </style>
 </head>
 <body>
-<header><h1>Diachrone Terrain <small>· v170</small></h1><button id="bDrive" title="Google Drive">☁</button><span id="gps">GPS…</span></header>
+<header><h1>Diachrone Terrain <small>· v176</small></h1><button id="bRes" title="Carte des réseaux (plans des DICT)">🗺</button><button id="bDrive" title="Google Drive">☁</button><span id="gps">GPS…</span></header>
 <main>
   <div id="panneau"></div>
   <div class="carte-app"><div id="app"></div></div>
@@ -876,6 +876,169 @@ window.TZ={rendu, CAP, viseur, releve, moyenne, enregistre, tourne};
 const pret=()=>{ if(PEL.C) rendu(); else setTimeout(pret,150); }; pret();
 })();
 
+</script>
+<script>
+/* ===== Diachrone Terrain v176 (03/12/2026) — carte « Réseaux » : les plans des DICT calés dans Diachrone, sous la position GPS =====
+   Demande : « pour les DICT j'aimerais que tu me fasses une carte interactive que je puisse consulter sur le terrain dans mon
+   application de terrain avec l'ensemble des réseaux ».
+   Dans Diachrone (onglet « Fiche terrain ») les PDF des DICT sont calés puis envoyés : fichier « <n°> - réseaux DICT.json » sur Google
+   Drive (dossier de l'affaire) ou transmis à la main. Ici : bouton 🗺 → le fichier est chargé (Drive ou « Ouvrir un fichier »), gardé
+   dans le téléphone (consultable sans réseau), et affiché sur une carte que l'on déplace et zoome au doigt : plans des exploitants
+   (cochés un par un, opacité réglable), parcelles du projet, sondages prévus, position GPS et sa précision. Fond de carte de l'IGN
+   (photo aérienne ou plan, cadastre) quand il y a du réseau ; sans réseau, les plans seuls.
+   La position GPS d'un téléphone est précise à quelques mètres : la carte aide à se repérer, elle ne remplace ni le marquage-piquetage
+   ni la classe de précision portée par les plans des exploitants. ===== */
+const RES=(()=>{ "use strict";
+  const RM=6378137, D2R=Math.PI/180, TOUR=2*Math.PI*RM;
+  const merc=(lon,lat)=>[lon*D2R*RM, Math.log(Math.tan(Math.PI/4+lat*D2R/2))*RM];
+  const $=id=>document.getElementById(id), LS="diachrone.terrain.reseaux";
+  const PELG=()=>(typeof PEL!=="undefined" && PEL && PEL.GPS)||null, PELC=()=>(typeof PEL!=="undefined" && PEL && PEL.C)||null;       // cœur de l'appli (GPS, chantier en cours)
+  const E={pq:null, imgs:new Map(), vis:new Map(), op:0.9, fond:"plan", cad:false, cx:0, cy:0, k:1, suit:false, tuiles:new Map(), ptr:new Map(), pince:null, attente:false, lat:46};
+  /* ---------- stockage dans le téléphone ---------- */
+  const DBR={ p:null,
+    ouvre(){ return this.p||(this.p=new Promise((res,rej)=>{ const r=indexedDB.open("diachrone-reseaux",1); r.onupgradeneeded=()=>{ if(!r.result.objectStoreNames.contains("paquets")) r.result.createObjectStore("paquets",{keyPath:"cle"}); };
+      r.onsuccess=()=>res(r.result); r.onerror=()=>rej(r.error); })); },
+    async op(mode,f){ const d=await this.ouvre(); return await new Promise((res,rej)=>{ const tx=d.transaction("paquets",mode); let out; const rq=f(tx.objectStore("paquets")); if(rq) rq.onsuccess=()=>{ out=rq.result; }; tx.oncomplete=()=>res(out); tx.onerror=tx.onabort=()=>rej(tx.error||new Error("stockage")); }); },
+    get(k){ return this.op("readonly",s=>s.get(k)); }, put(v){ return this.op("readwrite",s=>s.put(v)); }, del(k){ return this.op("readwrite",s=>s.delete(k)); }, tous(){ return this.op("readonly",s=>s.getAll()); } };
+  const cleDe=pq=>String(pq.affaire||"").trim()||("sans numéro — "+(pq.commune||"site"));
+  function valide(o){ if(!o || o.type!=="diachrone-reseaux" || !Array.isArray(o.plans)) throw new Error("ce fichier n'est pas un fichier « réseaux DICT » de Diachrone");
+    o.plans=o.plans.filter(p=>p && typeof p.img==="string" && /^data:image\//.test(p.img) && Array.isArray(p.A) && p.A.length>=6 && p.A.every(v=>typeof v==="number" && isFinite(v)));
+    if(!o.plans.length) throw new Error("aucun plan calé dans ce fichier"); return o; }
+  async function range(pq){ const cle=cleDe(pq); try{ await DBR.put({cle, pq, t:Date.now()}); }catch(e){ st("Plans affichés, mais non gardés dans le téléphone (stockage refusé).","err"); } try{ localStorage.setItem(LS,cle); }catch(e){} return cle; }
+  /* ---------- chargement ---------- */
+  const affCourante=()=>{ const d=String((PELC() && PELC().dossier)||"").trim(); return /^\d{4}-\d{2,4}(-[0-9a-z]{1,3})?$/i.test(d)?d:""; };
+  async function deDrive(aff){ if(typeof drvPret!=="function" || !drvPret()) throw new Error("téléphone non lié à Google Drive (bouton ☁)");
+    const commune=String((PELC() && PELC().commune)||"");
+    const L=((await drvAppel({action:"liste", affaire:aff, commune})).fichiers||[]).filter(f=>/r[ée]seaux DICT\.json$/i.test(f.nom)).sort((a,b)=>String(b.date).localeCompare(String(a.date)));
+    if(!L.length) throw new Error("pas de fichier « réseaux DICT » sur Google Drive pour "+(aff?"l'affaire "+aff:"ce chantier (indique le n° d'affaire)"));
+    const r=await drvAppel({action:"lire", id:L[0].id}); if(!r.texte) throw new Error("fichier vide"); return valide(JSON.parse(r.texte)); }
+  async function montre(pq){ E.pq=pq; E.imgs.clear(); E.vis.clear(); for(const p of pq.plans) E.vis.set(p.id,true);
+    await Promise.all(pq.plans.map(p=>new Promise(res=>{ const im=new Image(); im.onload=()=>{ E.imgs.set(p.id,im); res(); }; im.onerror=()=>res(); im.src=p.img; })));
+    cadre(); calques(false); dessine(); titre(); }
+  /* ---------- vue ---------- */
+  function emprise(){ const Q=[], pq=E.pq; if(!pq) return null;
+    for(const p of pq.plans){ if(!E.vis.get(p.id)) continue; const A=p.A; for(const [u,v] of [[0,0],[p.w,0],[0,p.h],[p.w,p.h]]) Q.push([A[0]*u+A[1]*v+A[2],A[3]*u+A[4]*v+A[5]]); }
+    for(const pa of (pq.parcelles||[])) for(const q of (pa.a||[])) Q.push(merc(q[0],q[1])); if(pq.site) Q.push(merc(pq.site.lon,pq.site.lat));
+    if(!Q.length) return null; return [Math.min(...Q.map(q=>q[0])),Math.min(...Q.map(q=>q[1])),Math.max(...Q.map(q=>q[0])),Math.max(...Q.map(q=>q[1]))]; }
+  function cadre(surSite){ const cv=$("resCv"); if(!cv) return; taille(); const pq=E.pq; let bb=null;
+    if(surSite && pq && (pq.parcelles||[]).length){ const Q=pq.parcelles.flatMap(pa=>pa.a.map(q=>merc(q[0],q[1]))); bb=[Math.min(...Q.map(q=>q[0]))-25,Math.min(...Q.map(q=>q[1]))-25,Math.max(...Q.map(q=>q[0]))+25,Math.max(...Q.map(q=>q[1]))+25]; }
+    else if(surSite && pq && pq.site){ const m=merc(pq.site.lon,pq.site.lat); bb=[m[0]-60,m[1]-60,m[0]+60,m[1]+60]; }
+    bb=bb||emprise(); if(!bb){ const g=PELG() && PELG().der; const m=g?merc(g.lon,g.lat):merc(6.4,46.07); bb=[m[0]-150,m[1]-150,m[0]+150,m[1]+150]; }
+    E.cx=(bb[0]+bb[2])/2; E.cy=(bb[1]+bb[3])/2; E.k=Math.min(cv.width/Math.max(20,bb[2]-bb[0]),cv.height/Math.max(20,bb[3]-bb[1]))*0.94; E.lat=2*Math.atan(Math.exp(E.cy/RM))/D2R-90; E.suit=false; boutons(); }
+  function taille(){ const cv=$("resCv"); if(!cv) return; const r=cv.getBoundingClientRect(), dpr=Math.min(2.5,window.devicePixelRatio||1), w=Math.max(50,Math.round(r.width*dpr)), h=Math.max(50,Math.round(r.height*dpr)); if(cv.width!==w||cv.height!==h){ cv.width=w; cv.height=h; } E.dpr=dpr; }
+  const ecran=(x,y)=>{ const cv=$("resCv"); return [(x-E.cx)*E.k+cv.width/2, -(y-E.cy)*E.k+cv.height/2]; };
+  /* ---------- fond de carte IGN (quand il y a du réseau) ---------- */
+  const COUCHES={photo:["ORTHOIMAGERY.ORTHOPHOTOS","image/jpeg","normal",19], plan:["GEOGRAPHICALGRIDSYSTEMS.PLANIGNV2","image/png","normal",19], cad:["CADASTRALPARCELS.PARCELLAIRE_EXPRESS","image/png","PCI vecteur",19]};
+  function tuile(c,z,x,y){ const cle=c+"/"+z+"/"+x+"/"+y; let t=E.tuiles.get(cle); if(t) return t; if(E.tuiles.size>420){ let n=0; for(const k of E.tuiles.keys()){ E.tuiles.delete(k); if(++n>140) break; } }
+    const [layer,fmt,style]=COUCHES[c], im=new Image(); t={im,ok:false}; E.tuiles.set(cle,t); im.onload=()=>{ t.ok=true; redessine(); }; im.onerror=()=>{ t.err=true; };
+    im.src="https://data.geopf.fr/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER="+layer+"&STYLE="+encodeURIComponent(style)+"&FORMAT="+encodeURIComponent(fmt)+"&TILEMATRIXSET=PM&TILEMATRIX="+z+"&TILEROW="+y+"&TILECOL="+x; return t; }
+  function fond(c2d,c){ const cv=$("resCv"), zMax=COUCHES[c][3], z=Math.max(3,Math.min(zMax,Math.round(Math.log2(E.k*TOUR/256)))), n=Math.pow(2,z), res=TOUR/(256*n), ts=256*res*E.k;
+    const x0=E.cx-cv.width/2/E.k, x1=E.cx+cv.width/2/E.k, y0=E.cy-cv.height/2/E.k, y1=E.cy+cv.height/2/E.k;
+    const tx0=Math.floor((x0+TOUR/2)/(256*res)), tx1=Math.floor((x1+TOUR/2)/(256*res)), ty0=Math.floor((TOUR/2-y1)/(256*res)), ty1=Math.floor((TOUR/2-y0)/(256*res));
+    if((tx1-tx0+1)*(ty1-ty0+1)>80) return;
+    for(let ty=ty0;ty<=ty1;ty++) for(let tx=tx0;tx<=tx1;tx++){ if(tx<0||ty<0||tx>=n||ty>=n) continue; const t=tuile(c,z,tx,ty); if(!t.ok) continue;
+      const p=ecran(tx*256*res-TOUR/2, TOUR/2-ty*256*res); c2d.drawImage(t.im,Math.floor(p[0]),Math.floor(p[1]),Math.ceil(ts)+1,Math.ceil(ts)+1); } }
+  /* ---------- dessin ---------- */
+  function redessine(){ if(E.attente) return; E.attente=true; requestAnimationFrame(()=>{ E.attente=false; dessine(); }); }
+  function dessine(){ const cv=$("resCv"); if(!cv || !$("resVue") || $("resVue").style.display==="none") return; taille(); const c=cv.getContext("2d"), W=cv.width, H=cv.height, d=E.dpr||1, pq=E.pq;
+    c.setTransform(1,0,0,1,0,0); c.globalAlpha=1; c.globalCompositeOperation="source-over"; c.fillStyle="#F4F3EE"; c.fillRect(0,0,W,H);
+    if(E.fond!=="aucun" && navigator.onLine!==false){ c.globalAlpha=pq?(E.fond==="photo"?0.55:0.7):1; fond(c,E.fond); c.globalAlpha=1; }      // fond éclairci sous les plans : les réseaux restent lisibles
+    if(pq){ c.globalAlpha=E.op; c.globalCompositeOperation="multiply";
+      for(const p of pq.plans){ const im=E.imgs.get(p.id); if(!im || !E.vis.get(p.id)) continue; const A=p.A, k=E.k;
+        c.setTransform(k*A[0],-k*A[3],k*A[1],-k*A[4],k*(A[2]-E.cx)+W/2,-k*(A[5]-E.cy)+H/2); c.drawImage(im,0,0,p.w,p.h); }
+      c.setTransform(1,0,0,1,0,0); c.globalAlpha=1; c.globalCompositeOperation="source-over"; }
+    if(E.cad && navigator.onLine!==false) fond(c,"cad");
+    if(pq){ c.lineJoin="round";
+      for(const pa of (pq.parcelles||[])){ c.beginPath(); pa.a.forEach((q,i)=>{ const m=merc(q[0],q[1]), s=ecran(m[0],m[1]); i?c.lineTo(s[0],s[1]):c.moveTo(s[0],s[1]); }); c.closePath(); c.strokeStyle="#E53935"; c.lineWidth=2.6*d; c.setLineDash([9*d,5*d]); c.stroke(); c.setLineDash([]); }
+      c.font="700 "+Math.round(13*d)+"px system-ui, sans-serif"; c.textBaseline="middle";
+      for(const s of (pq.sondages||[])){ const m=merc(s.lon,s.lat), q=ecran(m[0],m[1]); c.beginPath(); c.arc(q[0],q[1],6*d,0,7); c.fillStyle="#7B1FA2"; c.fill(); c.strokeStyle="#fff"; c.lineWidth=2*d; c.stroke();
+        const w=c.measureText(s.nom).width+8*d; c.fillStyle="rgba(255,255,255,.92)"; c.fillRect(q[0]+9*d,q[1]-10*d,w,20*d); c.fillStyle="#4A148C"; c.textAlign="left"; c.fillText(s.nom,q[0]+13*d,q[1]); } }
+    // position GPS : cercle de précision et point
+    const g=(PELG() && PELG().frais());
+    if(g){ const m=merc(g.lon,g.lat), q=ecran(m[0],m[1]), r=Math.max(8*d,(g.acc||0)/Math.cos(g.lat*D2R)*E.k);
+      c.beginPath(); c.arc(q[0],q[1],r,0,7); c.fillStyle="rgba(33,150,243,.16)"; c.fill(); c.strokeStyle="rgba(21,101,192,.7)"; c.lineWidth=1.5*d; c.stroke();
+      c.beginPath(); c.arc(q[0],q[1],7*d,0,7); c.fillStyle="#1976D2"; c.fill(); c.strokeStyle="#fff"; c.lineWidth=2.5*d; c.stroke(); }
+    // échelle (mètres au sol)
+    { const mpp=Math.cos(E.lat*D2R)/E.k, cible=110*d*mpp; let L=1; for(const v of [1,2,5,10,20,50,100,200,500,1000,2000,5000]) if(v<=cible) L=v; const lp=L/mpp, x=12*d, y=H-14*d;
+      c.fillStyle="rgba(255,255,255,.85)"; c.fillRect(x-4*d,y-20*d,lp+8*d,26*d); c.strokeStyle="#111"; c.lineWidth=2*d; c.beginPath(); c.moveTo(x,y-6*d); c.lineTo(x,y); c.lineTo(x+lp,y); c.lineTo(x+lp,y-6*d); c.stroke();
+      c.fillStyle="#111"; c.font="600 "+Math.round(11.5*d)+"px system-ui, sans-serif"; c.textAlign="center"; c.textBaseline="alphabetic"; c.fillText(L+" m",x+lp/2,y-5*d); }
+    pied(g); }
+  function pied(g){ const e=$("resPied"); if(!e) return; const hors=navigator.onLine===false;
+    e.innerHTML=(g?'<b>GPS ±'+Math.round(g.acc)+' m</b>':'<b>GPS : '+((PELG() && PELG().err)||"en attente")+'</b>')+(hors?' · hors réseau : plans seuls':'')+
+      ' — repère indicatif : la classe de précision des plans et le marquage-piquetage font foi.'; }
+  /* ---------- gestes : glisser, pincer, molette ---------- */
+  function gestes(){ const cv=$("resCv"); if(cv._res) return; cv._res=true;
+    const pos=ev=>{ const r=cv.getBoundingClientRect(); return [(ev.clientX-r.left)*cv.width/r.width,(ev.clientY-r.top)*cv.height/r.height]; };
+    const zoom=(f,q)=>{ const k=Math.max(0.02,Math.min(60,E.k*f)), mx=E.cx+(q[0]-cv.width/2)/E.k, my=E.cy-(q[1]-cv.height/2)/E.k; E.k=k; E.cx=mx-(q[0]-cv.width/2)/k; E.cy=my+(q[1]-cv.height/2)/k; };
+    cv.addEventListener("pointerdown",ev=>{ try{ cv.setPointerCapture(ev.pointerId); }catch(e){} E.ptr.set(ev.pointerId,pos(ev)); E.pince=null; });
+    cv.addEventListener("pointermove",ev=>{ if(!E.ptr.has(ev.pointerId)) return; const q=pos(ev), av=E.ptr.get(ev.pointerId);
+      if(E.ptr.size===1){ E.cx-=(q[0]-av[0])/E.k; E.cy+=(q[1]-av[1])/E.k; if(E.suit && Math.hypot(q[0]-av[0],q[1]-av[1])>2){ E.suit=false; boutons(); } E.ptr.set(ev.pointerId,q); }
+      else if(E.ptr.size===2){ E.ptr.set(ev.pointerId,q); const P=[...E.ptr.values()], dist=Math.hypot(P[0][0]-P[1][0],P[0][1]-P[1][1]), mil=[(P[0][0]+P[1][0])/2,(P[0][1]+P[1][1])/2];
+        if(E.pince){ if(E.pince.dist>10) zoom(dist/E.pince.dist,mil); E.cx-=(mil[0]-E.pince.mil[0])/E.k; E.cy+=(mil[1]-E.pince.mil[1])/E.k; } E.pince={dist,mil}; }
+      redessine(); });
+    const fin=ev=>{ E.ptr.delete(ev.pointerId); E.pince=null; }; cv.addEventListener("pointerup",fin); cv.addEventListener("pointercancel",fin); cv.addEventListener("pointerout",ev=>{ if(ev.pointerType==="mouse") fin(ev); });
+    cv.addEventListener("wheel",ev=>{ ev.preventDefault(); zoom(ev.deltaY>0?0.8:1.25,pos(ev)); redessine(); },{passive:false});
+    cv.addEventListener("dblclick",ev=>{ zoom(2,pos(ev)); redessine(); });
+    window.addEventListener("resize",()=>redessine()); window.addEventListener("online",()=>redessine()); window.addEventListener("offline",()=>redessine()); }
+  function surMoi(){ const g=(PELG() && PELG().frais()); if(!g){ st("Position GPS pas encore disponible.","err"); return; } const m=merc(g.lon,g.lat); E.cx=m[0]; E.cy=m[1]; const kMin=4*(E.dpr||1); if(E.k<kMin*0.25) E.k=kMin*0.5; E.suit=true; boutons(); redessine(); }
+  function boutons(){ const b=$("resMoi"); if(b) b.classList.toggle("actif",!!E.suit); }
+  function st(m,c){ const e=$("resSt"); if(e){ e.textContent=m||""; e.className="resSt"+(c?" "+c:""); e.style.display=m?"block":"none"; if(m && c!=="err") setTimeout(()=>{ if(e.textContent===m) e.style.display="none"; },6000); } }
+  function titre(){ const e=$("resTitre"), pq=E.pq; if(e) e.textContent=pq?("Réseaux — "+(pq.affaire||pq.commune||"site")+" · "+pq.plans.length+" plan"+(pq.plans.length>1?"s":"")):"Réseaux (DICT)"; }
+  /* ---------- panneau : plans, fond, fichiers ---------- */
+  const X=s=>String(s==null?"":s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"})[c]);
+  async function calques(ouvre){ const h=$("resCalques"); if(!h) return; if(ouvre===false){ h.style.display="none"; return; } if(ouvre!==true && h.style.display==="block"){ h.style.display="none"; return; }
+    const pq=E.pq; let L=[]; try{ L=(await DBR.tous()).sort((a,b)=>b.t-a.t); }catch(e){}
+    const lie=typeof drvPret==="function" && drvPret(), aff=affCourante()||(pq && pq.affaire)||"";
+    h.innerHTML='<div class="resP">'+
+      (pq?'<b>Plans des exploitants</b>'+pq.plans.map(p=>'<label class="resL"><input type="checkbox" data-p="'+X(p.id)+'"'+(E.vis.get(p.id)?" checked":"")+'><span class="resC" style="background:'+X(p.coul||"#455A64")+'"></span><span>'+X(p.nom)+
+          '<small>'+(p.calage==="exact"?"calé d’après les coordonnées du plan":p.calage==="auto"?"calé sur le cadastre":p.calage==="main"?"calé à la main":"")+(p.echelle?" · 1/"+p.echelle:"")+'</small></span></label>').join("")+
+        '<div class="resR"><span>Opacité</span><input type="range" id="resOp" min="15" max="100" value="'+Math.round(E.op*100)+'"></div>'+
+        '<b style="margin-top:8px">Fond de carte (avec du réseau)</b><div class="resR">'+[["photo","Photo aérienne"],["plan","Plan IGN"],["aucun","Aucun"]].map(([k,l])=>'<label><input type="radio" name="resFond" value="'+k+'"'+(E.fond===k?" checked":"")+'> '+l+'</label>').join("")+'</div>'+
+        '<label class="resL"><input type="checkbox" id="resCad"'+(E.cad?" checked":"")+'><span>Cadastre par-dessus</span></label>'+
+        '<div class="resInfo">Fichier préparé le '+X(new Date(pq.date||Date.now()).toLocaleDateString("fr-FR"))+(pq.commune?" — "+X(pq.commune):"")+'. '+(pq.sondages||[]).length+' sondage(s) prévu(s).</div><hr>':'')+
+      '<b>Charger des plans</b><div class="resR"><input id="resAff" placeholder="n° d’affaire (2026-1300)" value="'+X(aff)+'" autocapitalize="off" autocorrect="off"></div>'+
+      '<div class="resR"><button id="resDrive"'+(lie?"":" disabled")+'>Charger depuis Google Drive</button><button id="resOuvre" class="ghost">Ouvrir un fichier…</button></div>'+
+      (lie?'':'<div class="resInfo">Google Drive : téléphone non lié (bouton ☁ de l’écran principal). Sans Drive : dans Diachrone, « Télécharger le fichier pour le téléphone », puis « Ouvrir un fichier… » ici.</div>')+
+      (L.length?'<b style="margin-top:8px">Dans ce téléphone</b>'+L.map(e=>'<div class="resF"><span>'+X(e.cle)+'<small>'+e.pq.plans.length+' plan(s) · '+X(new Date(e.t).toLocaleDateString("fr-FR"))+'</small></span><button class="ghost" data-o="'+X(e.cle)+'">Afficher</button><button class="ghost" data-s="'+X(e.cle)+'">✕</button></div>').join(""):'')+
+      '<div class="resR" style="justify-content:flex-end"><button id="resFermeP" class="ghost">Fermer</button></div></div>';
+    h.style.display="block";
+    h.querySelectorAll("[data-p]").forEach(e=>e.onchange=()=>{ E.vis.set(e.dataset.p,e.checked); redessine(); });
+    if($("resOp")) $("resOp").oninput=ev=>{ E.op=(+ev.target.value)/100; redessine(); };
+    h.querySelectorAll('[name="resFond"]').forEach(e=>e.onchange=()=>{ E.fond=e.value; redessine(); }); if($("resCad")) $("resCad").onchange=ev=>{ E.cad=ev.target.checked; redessine(); };
+    $("resFermeP").onclick=()=>{ h.style.display="none"; };
+    $("resDrive").onclick=async()=>{ const a=$("resAff").value.trim(); st("Google Drive : recherche des plans…"); try{ const pq2=await deDrive(a); await range(pq2); await montre(pq2); st("✓ "+pq2.plans.length+" plan(s) chargé(s) et gardé(s) dans le téléphone.","ok"); }catch(e){ st("Google Drive : "+(e.message||e),"err"); } };
+    $("resOuvre").onclick=()=>{ const i=document.createElement("input"); i.type="file"; i.accept=".json,application/json"; i.onchange=async()=>{ const f=i.files[0]; if(!f) return; try{ const pq2=valide(JSON.parse(await f.text())); await range(pq2); await montre(pq2); st("✓ « "+f.name+" » : "+pq2.plans.length+" plan(s), gardé(s) dans le téléphone.","ok"); }catch(e){ st("Fichier non lu : "+(e.message||e),"err"); } }; i.click(); };
+    h.querySelectorAll("[data-o]").forEach(b=>b.onclick=async()=>{ const e=await DBR.get(b.dataset.o); if(e){ try{ localStorage.setItem(LS,e.cle); }catch(x){} await montre(e.pq); } });
+    h.querySelectorAll("[data-s]").forEach(b=>b.onclick=async()=>{ if(!confirm("Retirer ces plans du téléphone ?")) return; await DBR.del(b.dataset.s); if(E.pq && cleDe(E.pq)===b.dataset.s){ E.pq=null; titre(); redessine(); } calques(true); }); }
+  /* ---------- ouverture ---------- */
+  function monte(){ if($("resVue")) return; const css=document.createElement("style");
+    css.textContent="#resVue{position:fixed;inset:0;z-index:60;background:#1b1f24;display:none;flex-direction:column;color:#fff}"+
+      "#resVue .resBarre{display:flex;align-items:center;gap:8px;padding:8px 10px;background:#12161b}#resVue .resBarre b{flex:1;font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}"+
+      "#resVue .resBarre button{padding:8px 12px;font-size:15px;border-radius:9px;background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.3);color:#fff}#resVue .resBarre button.actif{background:#1976D2;border-color:#1976D2}"+
+      "#resCv{flex:1 1 auto;width:100%;min-height:0;touch-action:none;display:block;background:#F4F3EE}#resPied{padding:7px 10px;font-size:12px;line-height:1.35;background:#12161b;color:#dfe5ea}"+
+      "#resSt{position:absolute;left:10px;right:10px;top:58px;padding:9px 12px;border-radius:9px;font-size:13.5px;background:rgba(18,22,27,.92);color:#fff;display:none;z-index:3}#resSt.err{background:rgba(160,30,30,.95)}#resSt.ok{background:rgba(20,110,60,.95)}"+
+      "#resCalques{position:absolute;left:8px;right:8px;top:54px;max-height:78%;overflow:auto;display:none;z-index:4}.resP{background:#fff;color:#1b1f24;border-radius:12px;padding:12px;box-shadow:0 6px 24px rgba(0,0,0,.4);display:flex;flex-direction:column;gap:6px;font-size:14px}"+
+      ".resP b{display:block}.resL{display:flex;gap:9px;align-items:center;padding:6px 2px}.resL input{width:22px;height:22px;flex:0 0 auto}.resL small,.resF small{display:block;font-size:11.5px;color:#6b7480}.resC{flex:0 0 14px;height:14px;border-radius:50%}"+
+      ".resR{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.resR input[type=range]{flex:1}.resR input:not([type]){flex:1;min-height:42px;font-size:15px;padding:8px 10px;border:1px solid #b6bec8;border-radius:8px}.resR label{display:flex;gap:5px;align-items:center;padding:4px 6px}"+
+      ".resP button{font-size:14px;padding:9px 12px}.resInfo{font-size:12px;color:#6b7480;line-height:1.4}.resF{display:flex;gap:8px;align-items:center;padding:4px 0}.resF span{flex:1}.resP hr{border:none;border-top:1px solid #dde2e8;margin:6px 0;width:100%}"+
+      "#bRes{font-size:17px;padding:2px 10px;border-radius:999px;background:rgba(255,255,255,.18);border:1px solid rgba(255,255,255,.35);color:#fff;font-weight:600}";
+    document.head.appendChild(css);
+    const v=document.createElement("div"); v.id="resVue";
+    v.innerHTML='<div class="resBarre"><button id="resFerme" title="Revenir aux pelles">✕</button><b id="resTitre">Réseaux (DICT)</b><button id="resCalq">Plans</button><button id="resSite" title="Cadrer sur le site">◎</button><button id="resMoi" title="Centrer sur ma position et la suivre">⊕</button></div>'+
+      '<canvas id="resCv"></canvas><div id="resSt" class="resSt"></div><div id="resCalques"></div><div id="resPied"></div>';
+    document.body.appendChild(v);
+    $("resFerme").onclick=()=>{ v.style.display="none"; }; $("resCalq").onclick=()=>calques(); $("resSite").onclick=()=>{ cadre(true); redessine(); }; $("resMoi").onclick=surMoi;
+    gestes();
+    if(PELG()) PELG().abonnes.add(g=>{ if(v.style.display==="none") return; if(E.suit && g){ const m=merc(g.lon,g.lat); E.cx=m[0]; E.cy=m[1]; } redessine(); }); }
+  async function ouvre(){ monte(); const v=$("resVue"); v.style.display="flex"; try{ if(PELG()) PELG().demarre(); }catch(e){}
+    if(!E.pq){ let e=null; try{ const a=affCourante(); if(a) e=await DBR.get(a); if(!e){ const k=localStorage.getItem(LS); if(k) e=await DBR.get(k); } }catch(x){}
+      if(e && e.pq){ await montre(e.pq); return; } cadre(); dessine(); titre(); calques(true); return; }
+    // autre chantier ouvert entre-temps : ses plans s'ils sont dans le téléphone
+    const a=affCourante(); if(a && E.pq.affaire!==a){ try{ const e=await DBR.get(a); if(e && e.pq){ await montre(e.pq); return; } }catch(x){} }
+    taille(); dessine(); }
+  return {ouvre, E, valide, montre, merc}; })();
+
+document.getElementById("bRes").onclick=()=>{ RES.ouvre().catch(e=>alert("Carte des réseaux : "+(e.message||e))); };
 </script>
 </body>
 </html>
