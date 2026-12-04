@@ -41,7 +41,7 @@ button:active{transform:translateY(1px)}
 </style>
 </head>
 <body>
-<header><h1>Diachrone Terrain <small>· v176</small></h1><button id="bRes" title="Carte des réseaux (plans des DICT)">🗺</button><button id="bDrive" title="Google Drive">☁</button><span id="gps">GPS…</span></header>
+<header><h1>Diachrone Terrain <small>· v178</small></h1><button id="bRes" title="Carte des réseaux (plans des DICT)">🗺</button><button id="bDrive" title="Google Drive">☁</button><span id="gps">GPS…</span></header>
 <main>
   <div id="panneau"></div>
   <div class="carte-app"><div id="app"></div></div>
@@ -187,8 +187,18 @@ async function decode(file,buf){
   if(estHeic(buf)){ const j=await heicVersJpeg(file); try{ return await createImageBitmap(j,{imageOrientation:"from-image"}); }catch(e){ return await createImageBitmap(j); } }
   throw new Error("format d'image non lu par ce navigateur");
 }
-async function normalise(file,buf,max){
-  const src=await decode(file,buf), W0=src.width||src.naturalWidth, H0=src.height||src.naturalHeight;
+// v178 : taille d'un JPEG lue dans son en-tête (sans le décoder), orientation EXIF appliquée
+function tailleJpeg(buf,orient){
+  try{ const v=new DataView(buf), n=v.byteLength; if(n<4 || v.getUint16(0)!==0xFFD8) return null; let o=2;
+    while(o+9<n){ if(v.getUint8(o)!==0xFF){ o++; continue; } const m=v.getUint8(o+1);
+      if(m===0xFF){ o++; continue; } if(m===0xD8||m===0x01||(m>=0xD0&&m<=0xD7)){ o+=2; continue; } if(m===0xD9||m===0xDA) break;
+      const L=v.getUint16(o+2);
+      if(m>=0xC0 && m<=0xCF && m!==0xC4 && m!==0xC8 && m!==0xCC){ const h=v.getUint16(o+5), w=v.getUint16(o+7); if(!w||!h) return null; return (orient>=5 && orient<=8)?{w:h,h:w}:{w,h}; }
+      o+=2+L; }
+  }catch(e){} return null; }
+async function normalise(file,buf,max,orient){
+  const src=await decode(file,buf);
+  const W0=src.width||src.naturalWidth, H0=src.height||src.naturalHeight;
   const k=Math.min(1,(max||1600)/Math.max(W0,H0)), W=Math.max(1,Math.round(W0*k)), H=Math.max(1,Math.round(H0*k));
   const c=document.createElement("canvas"); c.width=W; c.height=H; c.getContext("2d").drawImage(src,0,0,W,H);
   if(src.close) src.close(); if(src._url) URL.revokeObjectURL(src._url);
@@ -227,11 +237,18 @@ const DB={ p:null,
   get(st,k){ return this.op(st,"readonly",s=>s.get(k)); }, put(st,v,k){ return this.op(st,"readwrite",s=>k===undefined?s.put(v):s.put(v,k)); },
   del(st,k){ return this.op(st,"readwrite",s=>s.delete(k)); }, tous(st){ return this.op(st,"readonly",s=>s.getAll()); }
 };
-const BLOBS=new Map(), URLS=new Map();
-async function blobDe(id){ if(!id) return null; if(BLOBS.has(id)) return BLOBS.get(id);
+const BLOBS=new Map(), URLS=new Map(), PEND=new Map(), SUITES=new WeakMap(), ENCOURS=new Set(), ATT=new Set();          // v178 : PEND = photos dont la mise au format est en cours ; ATT = photos dont la position est attendue
+function suivi(pr){ ENCOURS.add(pr); const f=()=>ENCOURS.delete(pr); pr.then(f,f); return pr; }
+// attend la fin des photos en cours d'enregistrement (mise au format, position), 13 s au plus : avant de changer de chantier ou d'envoyer au bureau
+async function finDesSuites(ms){ const t0=Date.now(), max=ms||13000;
+  while(ENCOURS.size && Date.now()-t0<max) await Promise.race([Promise.allSettled([...ENCOURS]),new Promise(r=>setTimeout(r,Math.max(50,max-(Date.now()-t0))))]); }
+// la photo k de la pelle pId, si elle est toujours en place dans le chantier ouvert (elle a pu être retirée ou reprise entre-temps)
+function photoEnPlace(chId,pId,k,phId){ if(!C || C.id!==chId) return null; const p=C.items.find(x=>x.id===pId), ph=p&&p.photos[k]; return (ph && ph.id===phId)?{p,ph}:null; }
+async function blobDe(id){ if(!id) return null; if(PEND.has(id)){ try{ await PEND.get(id); }catch(e){} } if(BLOBS.has(id)) return BLOBS.get(id);
   try{ const r=await DB.get("photos",id); let b=r&&r.blob; if(b && !(b instanceof Blob)) b=new Blob([b],{type:"image/jpeg"}); if(b) BLOBS.set(id,b); return b||null; }catch(e){ return null; } }
-async function urlDe(id){ if(URLS.has(id)) return URLS.get(id); const b=await blobDe(id); if(!b) return ""; const u=URL.createObjectURL(b); URLS.set(id,u); return u; }
+async function urlDe(id){ if(URLS.has(id)) return URLS.get(id); const b=BLOBS.get(id)||await blobDe(id); if(!b) return ""; const u=URL.createObjectURL(b); URLS.set(id,u); return u; }
 async function rangePhoto(id,blob){ BLOBS.set(id,blob); try{ await DB.put("photos",{id,blob}); }catch(e){ try{ await DB.put("photos",{id,blob:await blob.arrayBuffer()}); }catch(e2){ etat("Photo gardée en mémoire seulement (stockage de l'appareil refusé).","err"); } } }
+function rafraichitImages(id){ for(const im of document.querySelectorAll('img[data-ph="'+id+'"]')) urlDe(id).then(u=>{ if(u) im.src=u; }); }
 function oubliePhoto(id){ if(!id) return; BLOBS.delete(id); if(URLS.has(id)){ URL.revokeObjectURL(URLS.get(id)); URLS.delete(id); } DB.del("photos",id).catch(()=>{}); }
 
 /* ---------- chantier courant ---------- */
@@ -247,7 +264,7 @@ async function demarre(){
   if(C) return C;
   try{ if(navigator.storage&&navigator.storage.persist) navigator.storage.persist().catch(()=>{}); }catch(e){}
   try{ const id=await DB.get("meta","courant"); if(id) C=await DB.get("chantiers",id)||null; }catch(e){}
-  if(!C) C=nouveau(); normaliseChantier(C); return C;
+  if(!C) C=nouveau(); normaliseChantier(C); reprise(); return C;
 }
 function normaliseChantier(c){ c.items=(c.items||[]).map(p=>{ const q=pelleVide(p); q.photos=[(p.photos||[])[0]||null,(p.photos||[])[1]||null]; q.couches=(p.couches&&p.couches.length?p.couches:q.couches).map(k=>Object.assign({toit:"",litho:"",desc:"",tenue:"-",rem:""},k)); return q; }); return c; }
 function signale(){ for(const f of ecouteurs) try{ f(C); }catch(e){ console.error(e); } }
@@ -256,8 +273,8 @@ function sauve(sansSignal){ if(!C) return; C.modifie=Date.now(); clearTimeout(tS
   if(!sansSignal) signale(); }
 async function sauveMaintenant(){ clearTimeout(tSauve); try{ await DB.put("chantiers",JSON.parse(JSON.stringify(C))); await DB.put("meta",C.id,"courant"); }catch(e){} }
 async function chantiers(){ try{ return (await DB.tous("chantiers")).sort((a,b)=>(b.modifie||0)-(a.modifie||0)); }catch(e){ return []; } }
-async function bascule(id){ await sauveMaintenant(); const c=await DB.get("chantiers",id); if(!c) return; C=normaliseChantier(c); await DB.put("meta",C.id,"courant"); OUVERT=null; signale(); rendu(); }
-async function nouveauChantier(o){ await sauveMaintenant(); C=nouveau(o); OUVERT=null; sauve(); rendu(); return C; }
+async function bascule(id){ await finDesSuites(); await sauveMaintenant(); const c=await DB.get("chantiers",id); if(!c) return; C=normaliseChantier(c); await DB.put("meta",C.id,"courant"); OUVERT=null; signale(); rendu(); reprise(); }
+async function nouveauChantier(o){ await finDesSuites(); await sauveMaintenant(); C=nouveau(o); OUVERT=null; sauve(); rendu(); return C; }
 async function supprimeChantier(id){ const c=await DB.get("chantiers",id); if(!c) return; for(const p of c.items||[]) for(const ph of p.photos||[]) if(ph) oubliePhoto(ph.id); for(const z of c.zig||[]) oubliePhoto(z.id); await DB.del("chantiers",id); }
 
 /* ---------- pelles ---------- */
@@ -271,21 +288,52 @@ function posDesPhotos(p){ const L=p.photos.filter(f=>f&&f.lat!=null); if(!L.leng
   return {lat,lon,acc:accs.length?Math.max(...accs):null,src:L.some(f=>f.src==="photo")?"photo":"gps"}; }
 function majPos(p,force){ if((p.posSrc==="carte"||p.posSrc==="releve") && !force) return false; const r=posDesPhotos(p); if(!r) return false; Object.assign(p,{lat:r.lat,lon:r.lon,acc:r.acc,posSrc:r.src}); return true; }
 function place(p,lat,lon,src,acc){ Object.assign(p,{lat,lon,acc:acc??null,posSrc:src||"carte"}); sauve(); }
-async function ajoutePhoto(p,k,file,o){
+function ajoutePhoto(p,k,file,o){ return suivi(ajoutePhoto0(p,k,file,o)); }
+async function ajoutePhoto0(p,k,file,o){
   o=o||{}; const buf=o.buf||await file.arrayBuffer(), ex=o.exif||exifLit(buf)||{};
-  let gps=null; const recente=file.lastModified && Math.abs(Date.now()-file.lastModified)<5*60000;
-  if(ex.lat==null && (o.capture||recente) && !o.sansGps) gps=await GPS.releve(12000);
-  const {blob,w,h}=await normalise(file,buf);
-  const id=uid(); await rangePhoto(id,blob);
-  const ph={id,w,h,nom:file.name||"photo",t:ex.t||file.lastModified||Date.now()};
+  const recente=file.lastModified && Math.abs(Date.now()-file.lastModified)<5*60000;
+  const chId=C.id, id=uid(), ph={id,w:0,h:0,nom:file.name||"photo",t:ex.t||file.lastModified||Date.now()};
   if(ex.lat!=null) Object.assign(ph,{lat:ex.lat,lon:ex.lon,acc:ex.acc?Math.round(ex.acc):null,src:"photo"});
-  else if(gps && gps.acc<=GPS_MAX) Object.assign(ph,{lat:gps.lat,lon:gps.lon,acc:Math.round(gps.acc),src:"gps"});
-  else if(gps) ph.gpsImprecis=Math.round(gps.acc);
-  const ancien=p.photos[k]; p.photos[k]=ph; if(ancien) oubliePhoto(ancien.id);
-  majPos(p);
-  if(ex.date && C.dateAuto && C.date!==ex.date && !o.capture){ C.date=ex.date; }
-  sauve(); return ph;
+  // v178 : la position du téléphone est demandée tout de suite ; elle est rattachée à la photo dès qu'elle arrive, que la photo soit déjà posée ou non
+  const gpsP=(ex.lat==null && (o.capture||recente) && !o.sansGps)?GPS.releve(12000):null;
+  let posee=false, gps;                                    // gps : undefined tant que le téléphone n'a pas répondu
+  const fixe=q=>{ delete q.gpsAttente; if(gps && gps.acc<=GPS_MAX) Object.assign(q,{lat:gps.lat,lon:gps.lon,acc:Math.round(gps.acc),src:"gps"}); else if(gps) q.gpsImprecis=Math.round(gps.acc); };
+  if(gpsP) ATT.add(id);
+  const position=gpsP?suivi(gpsP.then(g=>g,()=>null).then(g=>{ gps=g||null; ATT.delete(id); fixe(ph);
+      if(!posee) return;                                   // photo pas encore posée : pose() l'enregistre avec sa position
+      const v=photoEnPlace(chId,p.id,k,id); if(!v) return; if(v.ph!==ph) fixe(v.ph); majPos(v.p); sauve(); }).catch(()=>{ ATT.delete(id); delete ph.gpsAttente; })):null;
+  const pose=()=>{ const ancien=p.photos[k]; p.photos[k]=ph; posee=true; if(position && gps===undefined) ph.gpsAttente=true;
+    if(ancien && ancien.id!==id) oubliePhoto(ancien.id); majPos(p);
+    if(ex.date && C.dateAuto && C.date!==ex.date && !o.capture){ C.date=ex.date; } sauve(); };
+  const d=o.suite?tailleJpeg(buf,ex.orient):null;
+  if(d){          // prise de vue (JPEG) : photo enregistrée et affichée tout de suite, mise au format (≤ 1600 px) en arrière-plan
+    ph.w=d.w; ph.h=d.h; ph.brut=true;
+    await rangePhoto(id,new Blob([buf],{type:"image/jpeg"}));
+    const fin=suivi(normalise(file,buf,0,ex.orient).then(async n=>{ if(!photoEnPlace(chId,p.id,k,id)) return;          // retirée ou reprise entre-temps
+        await rangePhoto(id,n.blob); if(URLS.has(id)){ URL.revokeObjectURL(URLS.get(id)); URLS.delete(id); }
+        const v=photoEnPlace(chId,p.id,k,id); if(!v){ oubliePhoto(id); return; }
+        for(const q of new Set([ph,v.ph])){ q.w=n.w; q.h=n.h; delete q.brut; } sauve(); rafraichitImages(id); }).catch(()=>{}).finally(()=>PEND.delete(id)));
+    PEND.set(id,fin); pose(); SUITES.set(ph,Promise.all([fin,position]));
+    return ph; }
+  const {blob,w,h}=await normalise(file,buf,0,ex.orient);
+  await rangePhoto(id,blob); ph.w=w; ph.h=h;
+  if(position && !o.suite) await position;
+  pose(); if(position && o.suite) SUITES.set(ph,position);
+  return ph;
 }
+// v178 : photos restées au format d'origine (application fermée pendant la mise au format) — reprises à l'ouverture
+async function reprendBruts(){
+  if(!C) return; const chId=C.id, L=[];
+  for(const p of C.items) for(let k=0;k<2;k++){ const ph=p.photos[k]; if(!ph) continue; if(ph.gpsAttente && !ATT.has(ph.id)) delete ph.gpsAttente; if(ph.brut && !PEND.has(ph.id)) L.push([p.id,k,ph.id]); }
+  let n=0;
+  for(const [pId,k,id] of L){ try{ if(!photoEnPlace(chId,pId,k,id)) continue; const b=await blobDe(id);
+      if(!b){ const v=photoEnPlace(chId,pId,k,id); if(v){ delete v.ph.brut; n++; } continue; }
+      const buf=await b.arrayBuffer(), ex=exifLit(buf)||{}, r=await normalise(b,buf,0,ex.orient);
+      const v=photoEnPlace(chId,pId,k,id); if(!v || PEND.has(id)) continue;
+      await rangePhoto(id,r.blob); if(URLS.has(id)){ URL.revokeObjectURL(URLS.get(id)); URLS.delete(id); }
+      v.ph.w=r.w; v.ph.h=r.h; delete v.ph.brut; n++; rafraichitImages(id); }catch(e){} }
+  if(n && C && C.id===chId) sauve(true); }
+function reprise(){ setTimeout(()=>{ suivi(reprendBruts().catch(()=>{})); },1500); }
 function retirePhoto(p,k){ const ph=p.photos[k]; if(!ph) return; oubliePhoto(ph.id); p.photos[k]=null; if(p.posSrc!=="carte"&&p.posSrc!=="releve"){ const r=posDesPhotos(p); if(r) majPos(p); } sauve(); }
 
 /* ---------- import de photos (bureau) : regroupées par pelle — même endroit (< 8 m) et prises à la suite, 2 par pelle ---------- */
@@ -322,6 +370,7 @@ const blobDeB64=(s,type)=>{ const bin=atob(String(s).replace(/^data:[^,]*,/,""))
 function nomFichier(ext,suffixe){ const d=(C.date||auj()).replace(/-/g,""), ref=String(C.dossier||C.commune||"chantier").replace(/[^\w\-]+/g,"_").replace(/^_+|_+$/g,"");
   return d+"-"+(suffixe||"Pelles")+"-"+ref+"."+ext; }
 async function exporteJson(){
+  if(ENCOURS.size){ etat("Dernière photo en cours d’enregistrement…"); await finDesSuites(); }          // v178 : photos complètes (format, position) avant l'envoi
   await sauveMaintenant();
   const c=JSON.parse(JSON.stringify(C)); c.format=FORMAT; c.exporte=new Date().toISOString();
   for(const p of c.items) for(const ph of p.photos) if(ph){ const b=await blobDe(ph.id); if(b) ph.jpeg=await b64De(b); }
@@ -357,7 +406,7 @@ async function importeJson(texte,mode){            // mode : "remplace" | "ajout
     const pris=new Set(C.items.map(p=>String(p.num).toUpperCase()));
     for(const p of c.items){ if(pris.has(String(p.num).toUpperCase())) p.num=prochainNum(); C.items.push(p); pris.add(String(p.num).toUpperCase()); }
     for(const k of ["dossier","commune","objet","client"]) if(!C[k]&&c[k]) C[k]=c[k];
-  } else { await sauveMaintenant(); C=c; }
+  } else { await finDesSuites(); await sauveMaintenant(); C=c; }
   OUVERT=null; sauve(); rendu(); return c;
 }
 async function partage(file,titre,texte){
@@ -385,7 +434,8 @@ function verifie(p){ const v=[], c=p.couches.map(k=>num(k.toit)), pf=num(p.prof)
 
 /* ---------- interface ---------- */
 let H=null, OPT={}, OUVERT=null, stEl=null;
-function etat(msg,cls){ if(OPT.etat) OPT.etat(msg,cls); else if(stEl){ stEl.textContent=msg||""; stEl.className="status pel-st"+(cls?" "+cls:""); } }
+let ETATS=0;
+function etat(msg,cls){ ETATS++; if(OPT.etat) OPT.etat(msg,cls); else if(stEl){ stEl.textContent=msg||""; stEl.className="status pel-st"+(cls?" "+cls:""); } }
 function styles(){ if(document.getElementById("pelCss")) return; const s=document.createElement("style"); s.id="pelCss"; s.textContent=`
 .pel{--pf:var(--field,#fff);--pfl:var(--field-line,#c7d1d8);--pc:var(--card2,#f5f8fa);--pl:var(--line,#d6dee4);--pm:var(--muted,#5b6a74);--pa:var(--accent,#1f7a99);--pi:var(--ink,#15202a);--pok:var(--ok,#2e8b57);--pwa:var(--warn,#b8740f);--per:var(--err,#c0392b)}
 .pel input,.pel select,.pel textarea{font:inherit;font-size:15px;color:var(--pi);background:var(--pf);border:1px solid var(--pfl);border-radius:8px;padding:8px 10px;min-height:42px;width:100%;box-sizing:border-box;font-family:var(--body,inherit)}
@@ -459,13 +509,15 @@ function coucheHtml(p,k,j){ const sugg=(DESC[k.litho]||[]).concat(...Object.valu
     '<select class="c-n" data-c="tenue" aria-label="Tenue des terres">'+optHtml(TENUES,k.tenue||"-")+'</select>'+
     '<input class="c-r" data-c="rem" placeholder="Remarque (blocs, échantillon…)" value="'+X(k.rem)+'" aria-label="Remarque">'+
     '<button class="ghost pel-x c-x" data-a="rmc" title="Retirer la couche">×</button></div>'; }
+function capHtml(ph,k){ const lib=k?"Photo 2":"Photo 1", t=ph.t?new Date(ph.t):null, h=t?String(t.getHours()).padStart(2,"0")+":"+String(t.getMinutes()).padStart(2,"0"):"";
+  const pos=ph.lat!=null?(ph.src==="photo"?"📍 position de la photo":"📍 GPS du téléphone")+(ph.acc?" ±"+ph.acc+" m":""):(ph.gpsAttente?"position GPS en cours…":ph.gpsImprecis?"GPS trop imprécis (±"+ph.gpsImprecis+" m)":"photo sans position");
+  return lib+(h?" · "+h:"")+'<br>'+X(pos); }
+function posBloc(p){ return p.lat!=null?p.lat.toFixed(6)+", "+p.lon.toFixed(6)+" "+posTexte(p):posTexte(p)+' <span style="color:var(--pm)">— prends une photo sur place, relève la position ou place la pelle sur la carte</span>'; }
 function slotHtml(p,k){ const ph=p.photos[k], lib=k?"Photo 2":"Photo 1";
   if(!ph) return '<div class="pel-slot" data-k="'+k+'"><div class="pel-lib">'+lib+'</div><div class="pel-sb">'+
     '<button data-a="cam" data-k="'+k+'">📷 Prendre</button><button class="ghost" data-a="gal" data-k="'+k+'">Galerie</button></div></div>';
-  const t=ph.t?new Date(ph.t):null, h=t?String(t.getHours()).padStart(2,"0")+":"+String(t.getMinutes()).padStart(2,"0"):"";
-  const pos=ph.lat!=null?(ph.src==="photo"?"📍 position de la photo":"📍 GPS du téléphone")+(ph.acc?" ±"+ph.acc+" m":""):(ph.gpsImprecis?"GPS trop imprécis (±"+ph.gpsImprecis+" m)":"photo sans position");
   return '<div class="pel-slot plein" data-k="'+k+'"><img data-ph="'+X(ph.id)+'" alt="'+lib+'"><div class="pel-sb"><button data-a="cam" data-k="'+k+'" title="Reprendre">📷</button><button data-a="rmp" data-k="'+k+'" title="Retirer la photo">✕</button></div>'+
-    '<div class="pel-cap">'+lib+(h?" · "+h:"")+'<br>'+X(pos)+'</div></div>'; }
+    '<div class="pel-cap">'+capHtml(ph,k)+'</div></div>'; }
 function editeurHtml(p){
   const v=verifie(p), eau=eauDe(p);
   return '<div class="pel-ed">'+
@@ -487,7 +539,7 @@ function editeurHtml(p){
     '<div><div class="pel-h">Essai de perméabilité <span style="font-weight:500;color:var(--pm)">(facultatif)</span></div><div class="pel-g">'+
       '<label class="pel-l"><span>Profondeur de l’essai (m/TN)</span><input data-f="permProf" inputmode="decimal" placeholder="ex. 1,5" value="'+X(p.permProf)+'"></label>'+
       '<label class="pel-l"><span>Perméabilité mesurée (mm/h)</span><input data-f="permK" inputmode="decimal" placeholder="ex. 30" value="'+X(p.permK)+'"></label></div></div>'+
-    '<div class="pel-g"><div class="pel-l"><span>Position</span><div style="font-size:13px;line-height:1.4">'+(p.lat!=null?p.lat.toFixed(6)+", "+p.lon.toFixed(6)+" "+posTexte(p):posTexte(p)+' <span style="color:var(--pm)">— prends une photo sur place, relève la position ou place la pelle sur la carte</span>')+'</div></div></div>'+
+    '<div class="pel-g"><div class="pel-l"><span>Position</span><div data-zone="pos" style="font-size:13px;line-height:1.4">'+posBloc(p)+'</div></div></div>'+
     '<div class="pel-chips"><button class="ghost" data-a="gps">📍 Relever ma position</button>'+(OPT.surCarte?'<button class="ghost" data-a="carte">Placer sur la carte</button>':'')+
       (p.posSrc==="carte"&&p.photos.some(f=>f&&f.lat!=null)?'<button class="ghost" data-a="posph">Reprendre la position des photos</button>':'')+'</div>'+
     (v.length?'<div class="pel-av">À compléter : '+X(v.join(" · "))+'</div>':'')+
@@ -518,6 +570,15 @@ function renduListe(){ const L=H&&H.querySelector(".pel-liste"); if(!L) return;
   images(L); }
 function images(r){ for(const im of r.querySelectorAll("img[data-ph]")) urlDe(im.dataset.ph).then(u=>{ if(u) im.src=u; }); }
 function carteEl(id){ return H&&H.querySelector('.pel-carte[data-id="'+(window.CSS&&CSS.escape?CSS.escape(id):id)+'"]'); }
+// v178 : la photo k de p vient d'être complétée (mise au format, position) — carte mise à jour sans toucher à un champ en cours de saisie
+function majApresSuite(p,k){ const el=carteEl(p.id); if(!el) return;
+  const t=el.querySelector(".pel-tete"); if(t){ t.innerHTML=teteHtml(p); images(t); }
+  if(OUVERT!==p.id) return;
+  const a=document.activeElement, saisie=a && el.contains(a) && /^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName);
+  if(!saisie){ majCarte(p,true); return; }
+  const cap=el.querySelector('.pel-slot[data-k="'+k+'"] .pel-cap'); if(cap && p.photos[k]) cap.innerHTML=capHtml(p.photos[k],k);
+  const z=el.querySelector('[data-zone="pos"]'); if(z) z.innerHTML=posBloc(p);
+  const av=el.querySelector(".pel-av"); if(av){ const v=verifie(p); if(v.length) av.textContent="À compléter : "+v.join(" · "); else av.remove(); } }
 function majCarte(p,complet){ const el=carteEl(p.id); if(!el){ renduListe(); return; }
   const t=el.querySelector(".pel-tete"); t.innerHTML=teteHtml(p); images(t);
   if(complet && OUVERT===p.id){ const ed=el.querySelector(".pel-ed"); const y=window.scrollY; if(ed) ed.outerHTML=editeurHtml(p); else el.insertAdjacentHTML("beforeend",editeurHtml(p)); images(el); window.scrollTo(0,y); } }
@@ -529,11 +590,13 @@ function choisitFichier(capture,multi){ return new Promise(res=>{ const i=docume
 async function photoDepuis(p,k,capture){
   if(capture && OPT.mobile) GPS.demarre();
   const fs=await choisitFichier(capture,false); if(!fs.length) return;
-  etat("Photo "+(k+1)+" de "+p.num+" : préparation…"); const d0=C.date;
-  try{ const ph=await ajoutePhoto(p,k,fs[0],{capture, sansGps:!OPT.mobile});
+  etat("Photo "+(k+1)+" de "+p.num+" : préparation…"); const d0=C.date, chId=C.id;
+  try{ const ph=await ajoutePhoto(p,k,fs[0],{capture, sansGps:!OPT.mobile, suite:true});          // v178 : affichée tout de suite
     if(C.date!==d0){ const di=H.querySelector('[data-ch="date"]'); if(di) di.value=C.date; }
     const copie=(capture && window.TEL)?window.TEL.copie(fs[0],p.num+"-photo"+(k+1),ph.t):"";        // v170 : copie dans le téléphone
-    etat(p.num+" — photo "+(k+1)+" enregistrée"+(copie?" (copie dans le téléphone : Téléchargements › "+copie+")":"")+(ph.lat!=null?" ; position "+(ph.src==="photo"?"de la photo":"GPS du téléphone")+(ph.acc?" (±"+ph.acc+" m)":""):ph.gpsImprecis?" ; GPS trop imprécis (±"+ph.gpsImprecis+" m) : place la pelle sur la carte":" ; pas de position (photo sans GPS)")+".",ph.lat!=null?"ok":"");
+    let vu=0; const dit=()=>{ etat(p.num+" — photo "+(k+1)+" enregistrée"+(copie?" (copie dans le téléphone : Téléchargements › "+copie+")":"")+(ph.lat!=null?" ; position "+(ph.src==="photo"?"de la photo":"GPS du téléphone")+(ph.acc?" (±"+ph.acc+" m)":""):ph.gpsAttente?" ; position GPS en cours…":ph.gpsImprecis?" ; GPS trop imprécis (±"+ph.gpsImprecis+" m) : place la pelle sur la carte":" ; pas de position (photo sans GPS)")+".",ph.lat!=null?"ok":""); vu=ETATS; };
+    dit(); const suite=SUITES.get(ph);
+    if(suite) suite.then(()=>{ if(!photoEnPlace(chId,p.id,k,ph.id)) return; majApresSuite(p,k); if(vu===ETATS) dit(); }).catch(()=>{});          // le message n'est repris que si rien d'autre n'a été affiché depuis
   }catch(e){ etat("Photo non lue : "+(e.message||e),"err"); }
   majCarte(p,true); }
 function liaisons(){
