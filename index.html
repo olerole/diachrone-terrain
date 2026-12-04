@@ -41,14 +41,14 @@ button:active{transform:translateY(1px)}
 </style>
 </head>
 <body>
-<header><h1>Diachrone Terrain <small>· v184</small></h1><button id="bRes" title="Carte des réseaux (plans des DICT)">🗺</button><button id="bDrive" title="Google Drive">☁</button><span id="gps">GPS…</span></header>
+<header><h1>Diachrone Terrain <small>· v189</small></h1><button id="bRes" title="Carte des réseaux (plans des DICT)">🗺</button><button id="bDrive" title="Google Drive">☁</button><span id="gps">GPS…</span></header>
 <main>
   <div id="panneau"></div>
   <div class="carte-app"><div id="app"></div></div>
   <div id="plus"></div>
   <p class="aide">Les pelles, les photos du site et les positions des sondages restent sur ce téléphone jusqu'à l'envoi. « Envoyer au bureau » dépose le tout sur Google Drive si le téléphone est lié (☁), sinon crée un fichier .json (photos comprises) à t'envoyer par mail ou à déposer dans le dossier de l'affaire ; dans Diachrone, onglet « Pelles » : « Importer du terrain (.json) ». La position de chaque pelle est relevée par le GPS du téléphone à la prise de la photo (le navigateur ne transmet pas la position enregistrée dans les photos) : prends les photos depuis le trou.</p>
 </main>
-<div id="bas"><button id="bEnvoi">Envoyer au bureau</button><button id="bChantiers" class="ghost">Chantiers</button></div>
+<div id="bas"><button id="bEnvoi">Envoyer au bureau</button><button id="bFin" class="ghost" title="Avant de quitter le chantier : ce qui manque">✓ Fin de chantier</button><button id="bChantiers" class="ghost">Chantiers</button></div>
 <script>
 /* ================= Pelles terrain — cœur (v132) =================
    Sondages à la pelle mécanique : saisie sur le terrain (2 photos par pelle prises directement), position tirée de la
@@ -379,6 +379,8 @@ async function exporteJson(){
 }
 async function lisJson(texte){
   const d=JSON.parse(texte);
+  if(d && d.type==="diachrone-chantier")                          // v189 : chantier préparé dans Diachrone (Fiche terrain)
+    return normaliseChantier(nouveau({dossier:String(d.affaire||""), commune:String(d.commune||""), objet:String(d.objet||""), client:String(d.client||""), site:d.site||null, prevus:Array.isArray(d.sondages)?d.sondages:[]}));
   if(d && d.format===FORMAT && Array.isArray(d.items)){
     const c=normaliseChantier(Object.assign({},d,{id:d.id||uid()}));
     for(const p of c.items) for(let k=0;k<2;k++){ const ph=p.photos[k]; if(!ph) continue;
@@ -431,6 +433,8 @@ function verifie(p){ const v=[], c=p.couches.map(k=>num(k.toit)), pf=num(p.prof)
   else if(c.some(x=>x!=null && x>=pf)) v.push("une couche commence sous la profondeur atteinte");
   if(!p.photos.filter(Boolean).length) v.push("pas de photo"); else if(!p.photos[1]) v.push("une seule photo");
   if(p.lat==null) v.push("pas de position");
+  if(!String(p.hydro||"").trim()) v.push("eau non renseignée");
+  if(p.perm && p.perm.t0 && !(p.perm.rel||[]).length) v.push("essai de perméabilité lancé sans relevé");
   return v; }
 
 /* ---------- interface ---------- */
@@ -484,6 +488,8 @@ function styles(){ if(document.getElementById("pelCss")) return; const s=documen
 .pel-chips{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
 .pel-chips button{padding:6px 12px;min-height:38px;font-size:13px;border-radius:999px}
 .pel-av{font-size:12.5px;color:var(--pwa);line-height:1.4}
+.pel-perm{margin-top:8px;padding:8px 10px;border:1px dashed var(--pl);border-radius:8px}.pel-perm .pel-aide{font-size:13px;color:var(--pm);margin-top:4px}
+.pel-chrono{font-size:18px;font-weight:700;font-variant-numeric:tabular-nums;padding:2px 6px}.pel-ptab{width:100%;border-collapse:collapse;margin-top:8px;font-size:13.5px}.pel-ptab th,.pel-ptab td{text-align:left;padding:3px 6px;border-bottom:1px solid var(--pl)}.pel-ptab button{padding:1px 7px;font-size:12px}.pel-perm-k{margin-top:6px;font-size:14px}
 .pel-pied{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end}
 .pel-vide{color:var(--pm);font-size:14px;padding:16px 4px}
 @media (max-width:640px){
@@ -519,6 +525,31 @@ function slotHtml(p,k){ const ph=p.photos[k], lib=k?"Photo 2":"Photo 1";
     '<button data-a="cam" data-k="'+k+'">📷 Prendre</button><button class="ghost" data-a="gal" data-k="'+k+'">Galerie</button></div></div>';
   return '<div class="pel-slot plein" data-k="'+k+'"><img data-ph="'+X(ph.id)+'" alt="'+lib+'"><div class="pel-sb"><button data-a="cam" data-k="'+k+'" title="Reprendre">📷</button><button data-a="rmp" data-k="'+k+'" title="Retirer la photo">✕</button></div>'+
     '<div class="pel-cap">'+capHtml(ph,k)+'</div></div>'; }
+/* ---------- v189 : essai d'infiltration chronométré (type Matsuo), calcul des feuilles « Perméa sur site » du cabinet ----------
+   Fouille (pelle) L × l : V = L·l·(h0 − h) ; S = L·l + 2·(L + l)·(h0 + h)/2.   Trou à la tarière Ø D : V = π·D²/4·(h0 − h) ; S = π·D²/4 + π·D·h0.
+   K = V / t / S (m/s) ; en mm/h × 3,6·10⁶. Chaque relevé part du début de l'essai ; K retenu = moyenne harmonique des relevés. */
+function permCalc(p){ const e=p.perm||{}, t=e.type==="tariere"?"tariere":"pelle", h0=num(e.h0)!=null?num(e.h0)/100:null, L=num(e.L), l=num(e.l), D=num(e.D);
+  const base=t==="pelle"?(L>0&&l>0?L*l:null):(D>0?Math.PI*D*D/4:null), R=[];
+  for(const r of (e.rel||[])){ const h=num(r.h); if(!(base>0) || !(h0>0) || h==null || !(r.t>0) || h>=h0) { R.push({t:r.t,h,K:null}); continue; }
+    const V=base*(h0-h), S=t==="pelle"?base+2*(L+l)*(h0+h)/2:base+Math.PI*D*h0; R.push({t:r.t,h,K:V/r.t/S*3.6e6}); }
+  const ok=R.filter(r=>r.K>0), K=ok.length?ok.length/ok.reduce((a,r)=>a+1/r.K,0):null;
+  return {type:t, h0, base, vol:base>0&&h0>0?base*h0*1000:null, R, K}; }
+function permKTxt(K){ return K==null?"":K>=100?String(Math.round(K)):fr(K,1); }
+function dureeTxt(s){ s=Math.max(0,Math.round(s)); const h=Math.floor(s/3600), m=Math.floor(s%3600/60), x=s%60; return (h?h+" h ":"")+(h||m?String(m).padStart(h?2:1,"0")+" min ":"")+String(x).padStart(2,"0")+" s"; }
+function permHtml(p){ const e=p.perm||{}, c=permCalc(p), t=c.type, enCours=e.t0 && !e.fin;
+  const champ=(k,lib,ph)=>'<label class="pel-l"><span>'+lib+'</span><input data-pf="'+k+'" inputmode="decimal" placeholder="'+ph+'" value="'+X(e[k]==null?"":e[k])+'"></label>';
+  return '<div class="pel-perm">'+
+    '<div class="pel-chips"><span style="font-size:13px;color:var(--pm)">Essai chronométré :</span>'+[["pelle","Fouille (pelle)"],["tariere","Trou (tarière)"]].map(([k,lib])=>'<button class="'+(t===k?"":"ghost")+'" data-a="ptype" data-v="'+k+'">'+lib+'</button>').join("")+'</div>'+
+    '<div class="pel-g">'+(t==="pelle"?champ("L","Longueur du fond (m)","ex. 0,6")+champ("l","Largeur du fond (m)","ex. 0,33"):champ("D","Diamètre du trou (m)","ex. 0,12"))+champ("h0","Hauteur d’eau au départ (cm)","ex. 10")+'</div>'+
+    (c.vol?'<div class="pel-aide" data-zone="pvol">Verser environ <b>'+fr(c.vol,1)+' L</b> pour '+fr(c.h0*100,0)+' cm d’eau.</div>':'<div class="pel-aide" data-zone="pvol"></div>')+
+    '<div class="pel-chips" style="margin-top:6px">'+(!e.t0?'<button data-a="pgo">▶ Démarrer le chrono (eau versée)</button>':
+      '<span class="pel-chrono" data-zone="chrono" data-t0="'+e.t0+'"'+(e.fin?' data-fin="'+e.fin+'"':'')+'>⏱ '+dureeTxt(((e.fin||Date.now())-e.t0)/1000)+'</span>'+
+      (enCours?'<button data-a="prel">Relever la hauteur d’eau</button><button class="ghost" data-a="pfin">Eau toute infiltrée</button>':'')+'<button class="ghost" data-a="praz">Recommencer</button>')+'</div>'+
+    (c.R.length?'<table class="pel-ptab"><tr><th>Temps</th><th>Hauteur restante</th><th>K (mm/h)</th><th></th></tr>'+c.R.map((r,i)=>'<tr><td>'+dureeTxt(r.t)+'</td><td>'+(r.h!=null?fr(r.h*100,1)+" cm":"—")+'</td><td>'+(r.K!=null?permKTxt(r.K):"—")+'</td><td><button class="ghost" data-a="prm" data-i="'+i+'" title="Retirer ce relevé">✕</button></td></tr>').join("")+'</table>':'')+
+    (c.K!=null?'<div class="pel-perm-k">K = <b>'+permKTxt(c.K)+' mm/h</b> <span style="color:var(--pm)">('+(c.R.filter(r=>r.K>0).length>1?"moyenne harmonique des relevés, ":"")+'reporté dans « Perméabilité mesurée »)</span></div>':'')+
+  '</div>'; }
+function permMaj(p){ const c=permCalc(p); if(c.K!=null && (p.permAuto!==false || !String(p.permK||"").trim())){ p.permK=permKTxt(c.K); p.permAuto=true; } if(c.R.length && !String(p.permProf||"").trim() && num(p.prof)!=null) p.permProf=p.prof; }
+setInterval(()=>{ if(document.hidden) return; for(const el of document.querySelectorAll('.pel [data-zone="chrono"]')){ const t0=+el.dataset.t0, fin=+el.dataset.fin||0; if(t0) el.textContent="⏱ "+dureeTxt(((fin||Date.now())-t0)/1000); } },1000);
 function editeurHtml(p){
   const v=verifie(p), eau=eauDe(p);
   return '<div class="pel-ed">'+
@@ -539,7 +570,7 @@ function editeurHtml(p){
     '<label class="pel-l"><span>Remarques</span><input data-f="rem" placeholder="Échantillon pris, parois instables…" value="'+X(p.rem)+'"></label>'+
     '<div><div class="pel-h">Essai de perméabilité <span style="font-weight:500;color:var(--pm)">(facultatif)</span></div><div class="pel-g">'+
       '<label class="pel-l"><span>Profondeur de l’essai (m/TN)</span><input data-f="permProf" inputmode="decimal" placeholder="ex. 1,5" value="'+X(p.permProf)+'"></label>'+
-      '<label class="pel-l"><span>Perméabilité mesurée (mm/h)</span><input data-f="permK" inputmode="decimal" placeholder="ex. 30" value="'+X(p.permK)+'"></label></div></div>'+
+      '<label class="pel-l"><span>Perméabilité mesurée (mm/h)</span><input data-f="permK" inputmode="decimal" placeholder="ex. 30" value="'+X(p.permK)+'"></label></div>'+permHtml(p)+'</div>'+
     '<div class="pel-g"><div class="pel-l"><span>Position</span><div data-zone="pos" style="font-size:13px;line-height:1.4">'+posBloc(p)+'</div></div></div>'+
     '<div class="pel-chips"><button class="ghost" data-a="gps">📍 Relever ma position</button>'+(OPT.surCarte?'<button class="ghost" data-a="carte">Placer sur la carte</button>':'')+
       (p.posSrc==="carte"&&p.photos.some(f=>f&&f.lat!=null)?'<button class="ghost" data-a="posph">Reprendre la position des photos</button>':'')+'</div>'+
@@ -695,6 +726,17 @@ function liaisons(){
       if(g.acc>GPS_MAX){ etat("GPS trop imprécis (±"+Math.round(g.acc)+" m) : réessaie à découvert ou place la pelle sur la carte.","err"); return; }
       place(p,g.lat,g.lon,"gps",Math.round(g.acc)); etat(p.num+" placée au GPS du téléphone (±"+Math.round(g.acc)+" m).","ok"); majCarte(p,true); return; }
     if(a==="carte"){ if(OPT.surCarte) OPT.surCarte(p); return; }
+    if(a==="ptype"){ p.perm=Object.assign({},p.perm||{},{type:b.dataset.v}); sauve(); majCarte(p,true); return; }
+    if(a==="pgo"){ const e=p.perm=Object.assign({type:"pelle"},p.perm||{}), c=permCalc(p);
+      if(!(c.base>0) || !(c.h0>0)){ etat("Indique d’abord "+(c.type==="pelle"?"la longueur et la largeur du fond":"le diamètre du trou")+" et la hauteur d’eau au départ.","err"); return; }
+      e.t0=Date.now(); e.fin=0; e.rel=[]; sauve(); majCarte(p,true); etat("Chrono de "+p.num+" lancé : relève la hauteur d’eau quand tu veux (chaque relevé compte depuis le départ).","ok"); return; }
+    if(a==="prel"||a==="pfin"){ const e=p.perm||{}; if(!e.t0) return; const t=(Date.now()-e.t0)/1000; let h=0;
+      if(a==="prel"){ const v=window.prompt("Hauteur d’eau restante (cm) après "+dureeTxt(t)+" :",""); if(v==null) return; h=num(v); if(h==null || h<0){ etat("Hauteur non comprise : indique-la en centimètres (ex. 7).","err"); return; } h=h/100;
+        if(h>=num(e.h0)/100){ etat("La hauteur relevée n’est pas plus basse que celle du départ ("+fr(num(e.h0),1)+" cm).","err"); return; } }
+      e.rel=(e.rel||[]).concat([{t,h}]); if(a==="pfin"||h===0) e.fin=Date.now(); permMaj(p); sauve(); majCarte(p,true);
+      const c=permCalc(p); etat(p.num+" : relevé à "+dureeTxt(t)+(c.K!=null?" — K = "+permKTxt(c.K)+" mm/h":"")+".","ok"); return; }
+    if(a==="prm"){ const e=p.perm||{}; (e.rel||[]).splice(+b.dataset.i,1); permMaj(p); if(!(e.rel||[]).length && p.permAuto){ p.permK=""; } sauve(); majCarte(p,true); return; }
+    if(a==="praz"){ if(!window.confirm("Recommencer l’essai de "+p.num+" (relevés effacés) ?")) return; const e=p.perm||{}; e.t0=0; e.fin=0; e.rel=[]; if(p.permAuto) p.permK=""; sauve(); majCarte(p,true); return; }
     if(a==="posph"){ majPos(p,true); sauve(); majCarte(p,true); return; }
     if(a==="dup"){ const q=ajoute({couches:JSON.parse(JSON.stringify(p.couches)),prof:p.prof,fin:p.fin,hydro:p.hydro}); OUVERT=q.id; renduListe(); etat(q.num+" créée à partir de "+p.num+" (couches reprises, sans photos ni position).","ok"); return; }
     if(a==="del"){ if(!window.confirm("Supprimer "+p.num+" et ses photos ?")) return; retire(p.id); renduListe(); etat(p.num+" supprimée.",""); return; }
@@ -703,7 +745,8 @@ function liaisons(){
     const t=ev.target, el=t.closest(".pel-carte");
     if(t.dataset.ch){ C[t.dataset.ch]=t.value; if(t.dataset.ch==="date") C.dateAuto=false; if(t.dataset.ch==="outil") prefsSet({outil:t.value}); sauve(); return; }
     const p=el?C.items.find(q=>q.id===el.dataset.id):null; if(!p) return;
-    if(t.dataset.f){ p[t.dataset.f]=t.value; if(t.dataset.f==="hydro") p.eau=eauDe(p); sauve(); majCarte(p,false); return; }
+    if(t.dataset.f){ p[t.dataset.f]=t.value; if(t.dataset.f==="hydro") p.eau=eauDe(p); if(t.dataset.f==="permK") p.permAuto=false; sauve(); majCarte(p,false); return; }
+    if(t.dataset.pf){ p.perm=Object.assign({type:"pelle"},p.perm||{}); p.perm[t.dataset.pf]=t.value; permMaj(p); sauve(); const c=permCalc(p), z=el.querySelector('[data-zone="pvol"]'); if(z) z.innerHTML=c.vol?'Verser environ <b>'+fr(c.vol,1)+' L</b> pour '+fr(c.h0*100,0)+' cm d’eau.':''; return; }
     if(t.dataset.a==="eau"){ const e=num(t.value); p.hydro=e!=null?"Arrivée d’eau à -"+fr(Math.abs(e))+" m / TN.":""; p.eau=e!=null?Math.abs(e):null; const h=el.querySelector('[data-f="hydro"]'); if(h) h.value=p.hydro; sauve(); majCarte(p,false); return; }
     if(t.dataset.c){ const j=+t.closest(".pel-couche").dataset.j, k=p.couches[j]; if(!k) return;
       if(t.dataset.c==="litho"){ if(t.value==="__autre"){ const v=(window.prompt("Lithologie :","")||"").trim(); if(!v){ t.value=k.litho||""; return; } k.litho=v; majCarte(p,true); }
@@ -718,7 +761,7 @@ async function monte(host,opt){ H=host; OPT=opt||{}; styles(); H.classList.add("
 return { FORMAT, LITHOS, TENUES, FINS, OUTILS, DESC, GPS, exifLit, estHeic, normalise, num, fr, dateFr, distM, auj,
   get C(){ return C; }, demarre, monte, rendu, renduListe, majCarte, ouvre, etat, sauve, sauveMaintenant, chantiers, bascule, nouveauChantier, supprimeChantier,
   ajoute, retire, renumerote, place, ajoutePhoto, retirePhoto, importePhotos, exporteJson, lisJson, importeJson, partage, resume, nomFichier,
-  blobDe, urlDe, eauDe, verifie, ecoute:f=>ecouteurs.add(f), get ouvert(){ return OUVERT; },
+  blobDe, urlDe, eauDe, verifie, permCalc, permKTxt, ecoute:f=>ecouteurs.add(f), get ouvert(){ return OUVERT; },
   uid, rangePhoto, oubliePhoto, b64De, blobDeB64, choisitFichier };
 })();
 
@@ -780,9 +823,27 @@ async function drvEnvoie(o,blob,progres){
   async function chantiers(){
     const h=$("panneau"); if(h.dataset.p==="ch" && h.innerHTML){ h.innerHTML=""; h.dataset.p=""; return; } h.dataset.p="ch";
     const L=await PEL.chantiers();
-    h.innerHTML='<div class="carte-app"><div style="display:flex;align-items:center;gap:10px"><b style="flex:1">Chantiers sur ce téléphone</b><button id="cNouv">Nouveau chantier</button></div>'+
+    h.innerHTML='<div class="carte-app"><div style="display:flex;align-items:center;gap:10px"><b style="flex:1">Chantiers sur ce téléphone</b><button id="cNouv">Nouveau chantier</button><button id="cAff" class="ghost" title="Chantier préparé dans Diachrone (Google Drive)">Depuis une affaire</button></div><div id="cSt" class="status"></div>'+
       L.map(c=>'<div class="ch"><span>'+PEL.dateFr(c.date)+' — '+(c.dossier||"sans n°")+(c.commune?' — '+c.commune:'')+' — '+(c.items||[]).length+' pelle(s)'+(c.id===PEL.C.id?' <b>(en cours)</b>':'')+'</span>'+
         (c.id===PEL.C.id?'':'<button class="ghost" data-o="'+c.id+'">Ouvrir</button><button class="ghost" data-s="'+c.id+'">✕</button>')+'</div>').join("")+'</div>';
+    $("cAff").onclick=async()=>{ const cs=(m,c)=>{ const e=$("cSt"); if(e){ e.textContent=m; e.className="status"+(c?" "+c:""); } };
+      if(!drvPret()){ cs("Lie d’abord le téléphone à Google Drive (☁).","err"); return; }
+      const aff=String(window.prompt("N° d’affaire (ex. 2026-1396) :","")||"").trim(); if(!aff) return;
+      if(!/^\d{4}-\d{2,4}(-[0-9a-z]{1,3})?$/i.test(aff)){ cs("N° d’affaire attendu sous la forme 2026-1396.","err"); return; }
+      try{ cs("Recherche de l’affaire "+aff+" sur Google Drive…");
+        const F=((await drvAppel({action:"liste", affaire:aff})).fichiers||[]).sort((a,b)=>String(b.date).localeCompare(String(a.date)));
+        const fc=F.find(f=>/chantier\.json$/i.test(f.nom)), fr_=F.find(f=>/r[ée]seaux DICT\.json$/i.test(f.nom));
+        if(!fc && !fr_){ cs("Rien sur Google Drive pour l’affaire "+aff+" : dans Diachrone, onglet Fiche terrain, « Préparer le chantier sur le téléphone ».","err"); return; }
+        let ch=null, pq=null;
+        if(fc){ const r=await drvAppel({action:"lire", id:fc.id}); ch=JSON.parse(r.texte||"{}"); if(!ch || ch.type!=="diachrone-chantier") ch=null; }
+        if(fr_){ try{ const r=await drvAppel({action:"lire", id:fr_.id}); pq=RES.valide(JSON.parse(r.texte||"{}")); }catch(e){ pq=null; } }
+        const o=ch||pq||{};
+        if(PEL.C.items.length && !confirm("Commencer le chantier de l’affaire "+aff+" ? (le chantier en cours reste enregistré sur le téléphone)")) return;
+        await PEL.nouveauChantier({dossier:aff, commune:String(o.commune||""), objet:String((ch&&ch.objet)||""), client:String((ch&&ch.client)||""), site:o.site||null, prevus:(ch&&Array.isArray(ch.sondages))?ch.sondages:[]});
+        if(pq){ try{ await RES.range(pq); }catch(e){} }
+        $("panneau").innerHTML=""; $("panneau").dataset.p="";
+        st("Chantier de l’affaire "+aff+(o.commune?" ("+o.commune+")":"")+" prêt"+(pq?" — plans des réseaux gardés dans le téléphone (🗺)":"")+".","ok"); }
+      catch(e){ cs("Google Drive : "+(e.message||e),"err"); } };
     $("cNouv").onclick=async()=>{ if(PEL.C.items.length && !confirm("Commencer un nouveau chantier ? (le chantier en cours reste enregistré sur le téléphone)")) return; await PEL.nouveauChantier(); h.innerHTML=""; };
     h.querySelectorAll("[data-o]").forEach(b=>b.onclick=async()=>{ await PEL.bascule(b.dataset.o); h.innerHTML=""; });
     h.querySelectorAll("[data-s]").forEach(b=>b.onclick=async()=>{ if(!confirm("Supprimer ce chantier et ses photos du téléphone ?")) return; await PEL.supprimeChantier(b.dataset.s); h.innerHTML=""; chantiers(); }); }
@@ -802,7 +863,20 @@ async function drvEnvoie(o,blob,progres){
     if($("dDelier")) $("dDelier").onclick=()=>{ if(!confirm("Délier ce téléphone de Google Drive ?")) return; drvPrefsSet({url:"",cle:"",compte:""}); majDrive(); h.innerHTML=""; h.dataset.p=""; }; }
   function majDrive(){ $("bDrive").classList.toggle("lie",drvPret()); $("bDrive").title=drvPret()?"Google Drive : lié":"Google Drive : non lié"; }
   majDrive();
-  $("bEnvoi").onclick=envoie; $("bChantiers").onclick=chantiers; $("bDrive").onclick=drive;
+  // v189 : contrôle avant de quitter le chantier (photos, eau, positions, essais, photos du site, envoi)
+  function finChantier(){ const h=$("panneau"); if(h.dataset.p==="fin" && h.innerHTML){ h.innerHTML=""; h.dataset.p=""; return; } h.dataset.p="fin";
+    const C=PEL.C, L=[], X=v=>String(v==null?"":v).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"})[c]);
+    if(!C.items.length) L.push({t:"aucune pelle saisie"});
+    for(const p of C.items){ const v=PEL.verifie(p); if(v.length) L.push({t:"<b>"+X(p.num)+"</b> : "+X(v.join(" · ")), id:p.id}); }
+    const zig=C.zig||[]; if(!zig.length) L.push({t:"aucune photo du site (carte « Photos du site »)"}); else if(!zig.some(z=>z && z.couverture)) L.push({t:"photo de couverture du rapport non choisie (★ sur une photo du site)"});
+    if(!String(C.dossier||"").trim()) L.push({t:"n° de dossier non indiqué (Diachrone retrouve sinon le chantier par la commune)"});
+    const ok=!L.length;
+    h.innerHTML='<div class="carte-app"><div style="display:flex;align-items:center;gap:10px"><b style="flex:1">'+(ok?"✓ Chantier complet":"Avant de quitter le chantier")+'</b><button class="ghost" id="fFerme">Fermer</button></div>'+
+      (ok?'<div class="aide" style="margin-top:6px">Pelles, photos, eau, positions et photos du site sont renseignées. Pense à « Envoyer au bureau ».</div>':
+        '<div style="margin-top:6px">'+L.map(o=>'<div class="ch"><span>⚠ '+o.t+'</span>'+(o.id?'<button class="ghost" data-fo="'+o.id+'">Ouvrir</button>':'')+'</div>').join("")+'</div>')+'</div>';
+    $("fFerme").onclick=()=>{ h.innerHTML=""; h.dataset.p=""; };
+    h.querySelectorAll("[data-fo]").forEach(b=>b.onclick=()=>{ h.innerHTML=""; h.dataset.p=""; PEL.ouvre(b.dataset.fo); }); }
+  $("bEnvoi").onclick=envoie; $("bChantiers").onclick=chantiers; $("bDrive").onclick=drive; $("bFin").onclick=finChantier;
   document.addEventListener("visibilitychange",()=>{ if(document.hidden){ PEL.sauveMaintenant(); PEL.GPS.arrete(); } else PEL.GPS.demarre(); });
   if("serviceWorker" in navigator && location.protocol==="https:") navigator.serviceWorker.register("sw.js").catch(()=>{});
 })();
@@ -1174,7 +1248,7 @@ const RES=(()=>{ "use strict";
     // autre chantier ouvert entre-temps : ses plans s'ils sont dans le téléphone
     const a=affCourante(); if(a && E.pq.affaire!==a){ try{ const e=await DBR.get(a); if(e && e.pq){ await montre(e.pq); return; } }catch(x){} }
     taille(); dessine(); }
-  return {ouvre, E, valide, montre, merc}; })();
+  return {ouvre, E, valide, montre, merc, range}; })();
 
 document.getElementById("bRes").onclick=()=>{ RES.ouvre().catch(e=>alert("Carte des réseaux : "+(e.message||e))); };
 </script>
