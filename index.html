@@ -41,7 +41,7 @@ button:active{transform:translateY(1px)}
 </style>
 </head>
 <body>
-<header><h1>Diachrone Terrain <small>· v189</small></h1><button id="bRes" title="Carte des réseaux (plans des DICT)">🗺</button><button id="bDrive" title="Google Drive">☁</button><span id="gps">GPS…</span></header>
+<header><h1>Diachrone Terrain <small>· v192</small></h1><button id="bRes" title="Carte des réseaux (plans des DICT)">🗺</button><button id="bDrive" title="Google Drive">☁</button><span id="gps">GPS…</span></header>
 <main>
   <div id="panneau"></div>
   <div class="carte-app"><div id="app"></div></div>
@@ -259,7 +259,7 @@ function prefsSet(o){ try{ localStorage.setItem("diachrone.pelles",JSON.stringif
 function nouveau(o){ return Object.assign({id:uid(), format:FORMAT, date:auj(), dateAuto:true, outil:prefs().outil||"Pelle 3 t", dossier:"", commune:"", objet:"", client:"",
   site:null, items:[], cree:Date.now(), modifie:Date.now()}, o||{}); }
 function pelleVide(o){ return Object.assign({id:uid(), num:"PM1", prof:"", fin:FINS[0], couches:[{toit:"0", litho:"Terre végétale", desc:"Terre végétale", tenue:"-", rem:""}],
-  hydro:"", eau:null, rem:"", permProf:"", permK:"", photos:[null,null], lat:null, lon:null, acc:null, posSrc:null, cree:Date.now()}, o||{}); }
+  hydro:"", eau:null, rem:"", permProf:"", permK:"", pp:[], photos:[null,null], lat:null, lon:null, acc:null, posSrc:null, cree:Date.now()}, o||{}); }
 async function demarre(){
   if(C) return C;
   try{ if(navigator.storage&&navigator.storage.persist) navigator.storage.persist().catch(()=>{}); }catch(e){}
@@ -476,6 +476,8 @@ function styles(){ if(document.getElementById("pelCss")) return; const s=documen
 .pel-g{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px 12px;align-items:end}
 .pel-h{font-size:13px;font-weight:700;color:var(--pi);margin:0 0 6px;letter-spacing:.02em}
 .pel-couches{display:grid;gap:8px}
+.pel-coupe{margin-top:12px;padding:8px 6px 4px;border:1px solid var(--pl);border-radius:10px;background:rgba(127,127,127,.04);overflow-x:auto}.pel-coupe svg{display:block;max-width:100%;height:auto}
+.pel-bande{flex:0 0 auto;border-radius:2px}
 .pel-couche{display:grid;grid-template-columns:76px minmax(140px,1.1fr) minmax(170px,1.8fr) minmax(110px,.8fr) minmax(120px,1fr) 42px;gap:6px;align-items:center;padding:6px;border-radius:8px;background:rgba(127,127,127,.06)}
 .pel-couche .pel-x{padding:0;min-width:42px}
 .pel-tete-couches{display:grid;grid-template-columns:76px minmax(140px,1.1fr) minmax(170px,1.8fr) minmax(110px,.8fr) minmax(120px,1fr) 42px;gap:6px;font-size:11.5px;color:var(--pm);font-weight:600;padding:0 6px}
@@ -500,12 +502,87 @@ function styles(){ if(document.getElementById("pelCss")) return; const s=documen
 }
 `; document.head.appendChild(s); }
 
+/* ---------- v192 : petite coupe de la pelle, dessinée pendant la saisie ----------
+   Demande (04/12) : « une petite coupe des pelles se génère lorsque je remplis dans l'application de terrain les pelles ».
+   Couches (toit → toit suivant ou fond), lithologie en couleur et trame, niveau d'eau, essai de perméabilité, fin du sondage. */
+const COUPE_LITH={"Terre végétale":["#6b4f2a","tv"],"Remblais":["#9a9a9a","rb"],"Colluvions":["#c9a66f","co"],"Moraines":["#b7a789","mo"],
+  "Alluvions":["#e2c36a","al"],"Dépôts de cône de déjection":["#cf9a5a","cd"],"Dépôts lacustres":["#9fb4c1","la"],"Substratum rocheux":["#8b8b8b","sr"]};
+function coupeLith(l){ const k=Object.keys(COUPE_LITH).find(x=>x.toLowerCase()===String(l||"").toLowerCase()); return k?COUPE_LITH[k]:["#cfcfcf",""]; }
+function coupeDefs(id){ const P=(n,w,h,c)=>'<pattern id="'+id+n+'" width="'+w+'" height="'+h+'" patternUnits="userSpaceOnUse">'+c+'</pattern>';
+  return '<defs>'+
+    P("tv",10,8,'<path d="M2 6 l2 -4 l2 4 M6 7 l1.5 -3 l1.5 3" stroke="#2f5d1e" stroke-width="0.9" fill="none"/>')+
+    P("rb",8,8,'<path d="M0 0 L8 8 M8 0 L0 8" stroke="#4a4a4a" stroke-width="0.7"/>')+
+    P("co",7,7,'<circle cx="2" cy="2" r="0.8" fill="#6d5130"/><circle cx="5.5" cy="5.5" r="0.8" fill="#6d5130"/>')+
+    P("mo",14,12,'<circle cx="4" cy="4" r="2.2" fill="none" stroke="#5d4c33" stroke-width="0.8"/><circle cx="11" cy="9" r="1.2" fill="#5d4c33"/><circle cx="2" cy="10" r="0.6" fill="#5d4c33"/>')+
+    P("al",12,10,'<ellipse cx="3.5" cy="3" rx="2.2" ry="1.5" fill="none" stroke="#7a6123" stroke-width="0.8"/><ellipse cx="9" cy="7.5" rx="1.8" ry="1.2" fill="none" stroke="#7a6123" stroke-width="0.8"/>')+
+    P("cd",12,10,'<path d="M2 7 l2.5 -4 l2 4z M8 4 l1.5 -2.5 l1.5 2.5z" fill="none" stroke="#6e4518" stroke-width="0.8"/>')+
+    P("la",10,5,'<path d="M0 2.5 H10" stroke="#46606e" stroke-width="0.7"/>')+
+    P("sr",16,8,'<path d="M0 0.5 H16 M0 4.5 H16 M4 0.5 V4.5 M12 4.5 V8" stroke="#3e3e3e" stroke-width="0.8" fill="none"/>')+
+  '</defs>'; }
+// couches avec leur base ; profondeur dessinée
+function coupeCouches(p){ const L=p.couches.map(k=>({t:num(k.toit), k})).filter(x=>x.t!=null && (x.k.litho||x.k.desc)).sort((a,b)=>a.t-b.t);
+  const pf=num(p.prof), fond=Math.max(pf!=null?pf:0, L.length?L[L.length-1].t+0.3:0);
+  return {L:L.map((x,i)=>({toit:x.t, base:i+1<L.length?L[i+1].t:(pf!=null&&pf>x.t?pf:x.t+0.3), k:x.k, ouvert:i+1>=L.length && !(pf!=null&&pf>x.t)})), pf, fond}; }
+function coupeSvg(p){ const D=coupeCouches(p); if(!D.L.length) return '<div style="font-size:12.5px;color:var(--pm)">La coupe se dessine dès qu’une couche est renseignée (toit et lithologie).</div>';
+  const eau=eauDe(p)!=null?eauDe(p):(p.eau!=null?p.eau:null), kP=num(p.permProf), kK=num(p.permK);
+  const Hm=Math.max(1,D.fond, eau||0, kP||0), pxm=Math.max(34,Math.min(80,330/Hm)), y0=26, Y=z=>y0+z*pxm, x0=40, cw=50, W=340, Hpx=Math.round(Y(Hm)+34), id="cp"+String(p.id).replace(/\W/g,"");
+  let s='<svg viewBox="0 0 '+W+' '+Hpx+'" width="'+W+'" height="'+Hpx+'" role="img" aria-label="Coupe de '+X(p.num)+'" style="font-family:inherit;color:var(--pi)">'+coupeDefs(id);
+  s+='<text x="'+x0+'" y="14" font-size="12.5" font-weight="700" fill="currentColor">'+X(p.num)+(D.pf!=null?' — '+fr(D.pf)+' m':'')+'</text>';
+  // échelle
+  const pas=Hm>4?1:0.5; for(let z=0; z<=Hm+1e-9; z+=pas){ const y=Y(z); s+='<line x1="'+(x0-6)+'" y1="'+y+'" x2="'+x0+'" y2="'+y+'" stroke="currentColor" stroke-width="0.8" opacity=".6"/><text x="'+(x0-9)+'" y="'+(y+3.5)+'" font-size="10" text-anchor="end" fill="currentColor" opacity=".75">'+fr(z,1)+'</text>'; }
+  s+='<line x1="'+x0+'" y1="'+y0+'" x2="'+x0+'" y2="'+Y(Hm)+'" stroke="currentColor" stroke-width="0.8" opacity=".6"/>';
+  // couches
+  for(const c of D.L){ const [coul,tr]=coupeLith(c.k.litho), ya=Y(c.toit), yb=Y(c.base), h=Math.max(1,yb-ya);
+    s+='<rect x="'+x0+'" y="'+ya+'" width="'+cw+'" height="'+h+'" fill="'+coul+'"/>'+(tr?'<rect x="'+x0+'" y="'+ya+'" width="'+cw+'" height="'+h+'" fill="url(#'+id+tr+')"/>':'')+
+      '<line x1="'+x0+'" y1="'+ya+'" x2="'+(x0+cw)+'" y2="'+ya+'" stroke="#222" stroke-width="0.8"/>'; }
+  const yF=Y(D.L[D.L.length-1].base); s+='<rect x="'+x0+'" y="'+y0+'" width="'+cw+'" height="'+(yF-y0)+'" fill="none" stroke="#222" stroke-width="1"/>';
+  // fond du sondage : refus ou arrêt
+  if(D.pf!=null){ const yP=Y(D.pf), refus=/refus/i.test(p.fin||""), arret=/arr[êe]t/i.test(p.fin||"");
+    s+=refus?'<path d="M'+(x0-3)+' '+yP+' l6 4 l6 -4 l6 4 l6 -4 l6 4 l6 -4 l6 4 l6 -4 l6 4 l6 -4" stroke="#c0392b" stroke-width="1.6" fill="none"/>':'<line x1="'+(x0-3)+'" y1="'+yP+'" x2="'+(x0+cw+3)+'" y2="'+yP+'" stroke="#222" stroke-width="1.6"/>';
+    s+='<text x="'+(x0+cw/2)+'" y="'+(yP+(refus?17:14))+'" font-size="10" text-anchor="middle" fill="'+(refus?"#c0392b":"currentColor")+'">'+X(refus?p.fin:arret?"Arrêt volontaire":"Fin")+' à '+fr(D.pf)+' m</text>'; }
+  // étiquettes des couches (sans chevauchement), reliées au milieu de la couche
+  let yl=-1e9; const xl=x0+cw+14;
+  for(const c of D.L){ const ym=(Y(c.toit)+Y(c.base))/2, lit=String(c.k.litho||"").trim(), de=String(c.k.desc||"").trim(), t2=de && de.toLowerCase()!==lit.toLowerCase()?de:"";
+    const lignes=[lit||de].concat(t2?[t2]:[]).map(x=>x.length>36?x.slice(0,35)+"…":x), hL=lignes.length*12;
+    let y=Math.max(ym-hL/2+9, yl+4); yl=y+hL-9;
+    s+='<path d="M'+(x0+cw)+' '+ym+' L'+(xl-4)+' '+(y-3+ (lignes.length>1?6:0))+'" stroke="currentColor" stroke-width="0.6" opacity=".5" fill="none"/>';
+    lignes.forEach((t,i)=>{ s+='<text x="'+xl+'" y="'+(y+i*12)+'" font-size="'+(i?10.5:11.5)+'" '+(i?'':'font-weight="600" ')+'fill="currentColor"'+(i?' opacity=".8"':'')+'>'+X(t)+'</text>'; });
+    if(c.k.tenue && c.k.tenue!=="-") s+='<text x="'+(x0+cw-3)+'" y="'+(Y(c.toit)+10)+'" font-size="8.5" text-anchor="end" fill="#111" opacity=".75">'+X(c.k.tenue)+'</text>'; }
+  // niveau d'eau
+  if(eau!=null){ const ye=Y(eau), xc=x0+cw/2; s+='<line x1="'+(x0-4)+'" y1="'+ye+'" x2="'+(x0+cw+4)+'" y2="'+ye+'" stroke="#1f6fd1" stroke-width="1.8" stroke-dasharray="5 3"/>'+
+    '<path d="M'+(xc-5)+' '+(ye-9)+' h10 l-5 8 z" fill="#1f6fd1" stroke="#fff" stroke-width="0.8"/>'+
+    '<rect x="'+(x0+1)+'" y="'+(ye+2.5)+'" width="'+(cw-2)+'" height="12" rx="2" fill="#fff" opacity=".9"/><text x="'+xc+'" y="'+(ye+11.5)+'" font-size="9.5" text-anchor="middle" font-weight="600" fill="#1f6fd1">eau '+fr(eau)+' m</text>'; }
+  // essai de perméabilité
+  if(kP!=null){ const yk=Y(kP); s+='<circle cx="'+(x0+cw/2)+'" cy="'+yk+'" r="4.5" fill="#2e8b57" stroke="#fff" stroke-width="1"/><text x="'+(x0-10)+'" y="'+(yk-6)+'" font-size="9.5" text-anchor="end" fill="#2e8b57">'+(kK!=null?"K = "+X(permKTxt(kK))+" mm/h":"essai")+'</text>'; }
+  return s+'</svg>'; }
+// bande de couleurs de la pelle (liste des pelles)
+function bandeSvg(p){ const D=coupeCouches(p); if(!D.L.length) return ""; const Hm=Math.max(0.5,D.fond), h=40, w=10;
+  return '<svg class="pel-bande" viewBox="0 0 '+w+' '+h+'" width="'+w+'" height="'+h+'" aria-hidden="true">'+D.L.map(c=>'<rect x="0" y="'+(c.toit/Hm*h)+'" width="'+w+'" height="'+Math.max(0.6,(c.base-c.toit)/Hm*h)+'" fill="'+coupeLith(c.k.litho)[0]+'"/>').join("")+
+    '<rect x="0.3" y="0.3" width="'+(w-0.6)+'" height="'+(Math.min(h,D.L[D.L.length-1].base/Hm*h)-0.6)+'" fill="none" stroke="#333" stroke-width="0.6"/></svg>'; }
+function majCoupe(p,el){ el=el||carteEl(p.id); const z=el&&el.querySelector('[data-zone="coupe"]'); if(z) z.innerHTML=coupeSvg(p); }
+
+/* ---------- v192 : pénétromètre de poche — mesures personnelles (hors coupe, hors rapport) ----------
+   Demande (04/12) : « j'ai un pénétromètre de poche … je pourrai parfois prendre des mesures de mon côté en plus (sans que ça
+   apparaisse dans les pelles) ». Lecture en kg/cm² (résistance à la compression simple qu) ; cu ≈ qu/2 (1 kg/cm² ≈ 98,1 kPa).
+   Les mesures partent avec le chantier (champ « pp » de la pelle) ; Diachrone les montre dans l'onglet Pelles, jamais dans les coupes. */
+function ppMoy(p){ const G=new Map(); for(const m of (p.pp||[])){ const z=num(m.z), v=num(m.v); if(z==null||v==null) continue; const k=z.toFixed(2); if(!G.has(k)) G.set(k,{z,L:[]}); G.get(k).L.push(v); }
+  return [...G.values()].sort((a,b)=>a.z-b.z).map(g=>({z:g.z, n:g.L.length, v:g.L.reduce((a,b)=>a+b,0)/g.L.length, hors:g.L.some(v=>v>=4.5)})); }
+function ppHtml(p){ const L=p.pp||[], M=ppMoy(p);
+  return '<div class="pel-perm">'+
+    (L.length?'<table class="pel-ptab"><tr><th>Prof. (m)</th><th>Lecture (kg/cm²)</th><th>cu ≈ qu/2</th><th></th></tr>'+L.map((m,i)=>{ const v=num(m.v);
+      return '<tr><td>'+X(m.z)+'</td><td>'+X(m.v)+(v!=null&&v>=4.5?' <span style="color:var(--pwa)">(hors échelle)</span>':'')+'</td><td>'+(v!=null?Math.round(v*98.1/2)+" kPa":"—")+'</td><td><button class="ghost" data-a="pprm" data-i="'+i+'" title="Retirer cette mesure">×</button></td></tr>'; }).join("")+'</table>':'')+
+    (M.some(g=>g.n>1)?'<div class="pel-aide">Moyennes : '+M.map(g=>fr(g.z)+' m : '+fr(g.v,1)+' kg/cm² ('+g.n+') → cu ≈ '+Math.round(g.v*98.1/2)+' kPa'+(g.hors?' (au moins)':'')).join(" · ")+'</div>':'')+
+    '<div class="pel-g" style="margin-top:6px"><label class="pel-l"><span>Profondeur (m/TN)</span><input data-pp="z" inputmode="decimal" placeholder="ex. 1,2"></label>'+
+      '<label class="pel-l"><span>Lecture (kg/cm²)</span><input data-pp="v" inputmode="decimal" placeholder="ex. 2,5"></label>'+
+      '<div class="pel-chips"><button class="ghost" data-a="ppadd">+ Mesure</button></div></div>'+
+    '<div class="pel-aide">Sols fins (limons, argiles) : 3 lectures par niveau sur la paroi fraîche, hors cailloux.</div>'+
+  '</div>'; }
 function posTexte(p){ if(p.lat==null) return '<span class="pel-pos ko">⚠ sans position</span>';
   const src={photo:"photo",gps:"GPS",carte:"placée",releve:"relevé GPS"}[p.posSrc]||"position"; return '<span class="pel-pos ok">📍 '+src+(p.acc?" ±"+Math.round(p.acc)+" m":"")+'</span>'; }
 function resumePelle(p){ const c=p.couches.filter(k=>k.litho||k.desc).map(k=>k.litho||k.desc);
   return '<b>'+(num(p.prof)!=null?fr(p.prof)+" m":"— m")+'</b>'+(c.length?" · "+X(c.join(" / ")):"")+(p.fin&&p.fin!==FINS[0]?" · "+X(p.fin.toLowerCase()):"")+
     (num(p.permK)!=null?" · K = "+X(fr(p.permK,num(p.permK)%1?1:0))+" mm/h":"")+(p.hydro?"<br>"+X(p.hydro):""); }
-function teteHtml(p){ return '<div class="pel-num">'+X(p.num)+'</div><div class="pel-res">'+resumePelle(p)+'</div>'+
+function teteHtml(p){ return bandeSvg(p)+'<div class="pel-num">'+X(p.num)+'</div><div class="pel-res">'+resumePelle(p)+'</div>'+
   [0,1].map(k=>p.photos[k]?'<img class="pel-mini" data-ph="'+X(p.photos[k].id)+'" alt="">':'<span class="pel-mini vide">📷</span>').join("")+posTexte(p); }
 function optHtml(L,v){ const l=L.slice(); if(v&&!l.includes(v)) l.push(v); return l.map(x=>'<option'+(x===v?" selected":"")+'>'+X(x)+'</option>').join(""); }
 function coucheHtml(p,k,j){ const sugg=(DESC[k.litho]||[]).concat(...Object.values(DESC)).filter((x,i,a)=>a.indexOf(x)===i);
@@ -561,7 +638,8 @@ function editeurHtml(p){
     '</div>'+
     '<div><div class="pel-h">Coupe géologique</div><div class="pel-tete-couches"><div>Toit (m)</div><div>Lithologie</div><div>Description</div><div>Tenue des terres</div><div>Remarques</div><div></div></div>'+
       '<div class="pel-couches">'+p.couches.map((k,j)=>coucheHtml(p,k,j)).join("")+'</div>'+
-      '<div class="pel-chips" style="margin-top:8px"><button class="ghost" data-a="addc">+ Couche</button></div></div>'+
+      '<div class="pel-chips" style="margin-top:8px"><button class="ghost" data-a="addc">+ Couche</button></div>'+
+      '<div class="pel-coupe" data-zone="coupe">'+coupeSvg(p)+'</div></div>'+
     '<div><div class="pel-h">Hydrologie</div><div class="pel-chips">'+
       '<button class="ghost" data-a="sec">Pas d’arrivée d’eau</button>'+
       '<label class="pel-l" style="flex-direction:row;align-items:center;gap:6px;margin:0"><span style="white-space:nowrap">Arrivée d’eau à</span><input data-a="eau" inputmode="decimal" placeholder="ex. 1,2" value="'+X(eau!=null?fr(eau):"")+'" style="width:76px"><span>m</span></label>'+
@@ -571,6 +649,7 @@ function editeurHtml(p){
     '<div><div class="pel-h">Essai de perméabilité <span style="font-weight:500;color:var(--pm)">(facultatif)</span></div><div class="pel-g">'+
       '<label class="pel-l"><span>Profondeur de l’essai (m/TN)</span><input data-f="permProf" inputmode="decimal" placeholder="ex. 1,5" value="'+X(p.permProf)+'"></label>'+
       '<label class="pel-l"><span>Perméabilité mesurée (mm/h)</span><input data-f="permK" inputmode="decimal" placeholder="ex. 30" value="'+X(p.permK)+'"></label></div>'+permHtml(p)+'</div>'+
+    '<div><div class="pel-h">Pénétromètre de poche <span style="font-weight:500;color:var(--pm)">(mesures personnelles : ni dans la coupe ni dans le rapport)</span></div>'+ppHtml(p)+'</div>'+
     '<div class="pel-g"><div class="pel-l"><span>Position</span><div data-zone="pos" style="font-size:13px;line-height:1.4">'+posBloc(p)+'</div></div></div>'+
     '<div class="pel-chips"><button class="ghost" data-a="gps">📍 Relever ma position</button>'+(OPT.surCarte?'<button class="ghost" data-a="carte">Placer sur la carte</button>':'')+
       (p.posSrc==="carte"&&p.photos.some(f=>f&&f.lat!=null)?'<button class="ghost" data-a="posph">Reprendre la position des photos</button>':'')+'</div>'+
@@ -686,7 +765,7 @@ function majApresSuite(p,k){ const el=carteEl(p.id); if(!el) return;
   const z=el.querySelector('[data-zone="pos"]'); if(z) z.innerHTML=posBloc(p);
   const av=el.querySelector(".pel-av"); if(av){ const v=verifie(p); if(v.length) av.textContent="À compléter : "+v.join(" · "); else av.remove(); } }
 function majCarte(p,complet){ const el=carteEl(p.id); if(!el){ renduListe(); return; }
-  const t=el.querySelector(".pel-tete"); t.innerHTML=teteHtml(p); images(t);
+  const t=el.querySelector(".pel-tete"); t.innerHTML=teteHtml(p); images(t); majCoupe(p,el);
   if(complet && OUVERT===p.id){ const ed=el.querySelector(".pel-ed"); const y=window.scrollY; if(ed) ed.outerHTML=editeurHtml(p); else el.insertAdjacentHTML("beforeend",editeurHtml(p)); images(el); window.scrollTo(0,y); } }
 function ouvre(id,defile){ OUVERT=OUVERT===id?null:id; renduListe(); if(OUVERT && defile!==false){ const el=carteEl(id); if(el) el.scrollIntoView({block:"start",behavior:"smooth"}); }
   if(OUVERT && OPT.mobile) GPS.demarre(); if(OPT.selection) OPT.selection(OUVERT); }
@@ -720,6 +799,11 @@ function liaisons(){
       const e=carteEl(p.id), ins=e&&e.querySelectorAll('.pel-couche input[data-c="toit"]'); if(ins&&ins.length) ins[ins.length-1].focus(); return; }
     if(a==="rmc"){ const j=+b.closest(".pel-couche").dataset.j; p.couches.splice(j,1); if(!p.couches.length) p.couches.push({toit:"0",litho:"",desc:"",tenue:"-",rem:""}); sauve(); majCarte(p,true); return; }
     if(a==="sec"){ p.hydro="Pas d’arrivée d’eau."; p.eau=null; sauve(); majCarte(p,true); return; }
+    if(a==="ppadd"){ const zi=el.querySelector('[data-pp="z"]'), vi=el.querySelector('[data-pp="v"]'), z=num(zi&&zi.value), v=num(vi&&vi.value);
+      if(z==null||v==null){ etat("Pénétromètre de poche : profondeur et lecture à saisir.","err"); return; }
+      p.pp=(p.pp||[]).concat([{z:fr(Math.abs(z)), v:fr(v,Math.abs(v*10-Math.round(v*10))<1e-6?1:2), t:Date.now()}]); sauve(); majCarte(p,true);
+      const e2=carteEl(p.id); if(e2){ const z2=e2.querySelector('[data-pp="z"]'), v2=e2.querySelector('[data-pp="v"]'); if(z2) z2.value=fr(Math.abs(z)); if(v2) v2.focus(); } return; }
+    if(a==="pprm"){ (p.pp||[]).splice(+b.dataset.i,1); sauve(); majCarte(p,true); return; }
     if(a==="suint"){ const e=eauDe(p); p.hydro=e!=null?"Suintements à -"+fr(e)+" m / TN.":"Suintements diffus."; sauve(); majCarte(p,true); return; }
     if(a==="gps"){ etat("Relevé de la position…"); GPS.demarre(); const g=await GPS.releve(15000);
       if(!g){ etat("Position indisponible"+(GPS.err?" : "+GPS.err:"")+".","err"); return; }
@@ -746,7 +830,7 @@ function liaisons(){
     if(t.dataset.ch){ C[t.dataset.ch]=t.value; if(t.dataset.ch==="date") C.dateAuto=false; if(t.dataset.ch==="outil") prefsSet({outil:t.value}); sauve(); return; }
     const p=el?C.items.find(q=>q.id===el.dataset.id):null; if(!p) return;
     if(t.dataset.f){ p[t.dataset.f]=t.value; if(t.dataset.f==="hydro") p.eau=eauDe(p); if(t.dataset.f==="permK") p.permAuto=false; sauve(); majCarte(p,false); return; }
-    if(t.dataset.pf){ p.perm=Object.assign({type:"pelle"},p.perm||{}); p.perm[t.dataset.pf]=t.value; permMaj(p); sauve(); const c=permCalc(p), z=el.querySelector('[data-zone="pvol"]'); if(z) z.innerHTML=c.vol?'Verser environ <b>'+fr(c.vol,1)+' L</b> pour '+fr(c.h0*100,0)+' cm d’eau.':''; return; }
+    if(t.dataset.pf){ p.perm=Object.assign({type:"pelle"},p.perm||{}); p.perm[t.dataset.pf]=t.value; permMaj(p); sauve(); majCoupe(p,el); const c=permCalc(p), z=el.querySelector('[data-zone="pvol"]'); if(z) z.innerHTML=c.vol?'Verser environ <b>'+fr(c.vol,1)+' L</b> pour '+fr(c.h0*100,0)+' cm d’eau.':''; return; }
     if(t.dataset.a==="eau"){ const e=num(t.value); p.hydro=e!=null?"Arrivée d’eau à -"+fr(Math.abs(e))+" m / TN.":""; p.eau=e!=null?Math.abs(e):null; const h=el.querySelector('[data-f="hydro"]'); if(h) h.value=p.hydro; sauve(); majCarte(p,false); return; }
     if(t.dataset.c){ const j=+t.closest(".pel-couche").dataset.j, k=p.couches[j]; if(!k) return;
       if(t.dataset.c==="litho"){ if(t.value==="__autre"){ const v=(window.prompt("Lithologie :","")||"").trim(); if(!v){ t.value=k.litho||""; return; } k.litho=v; majCarte(p,true); }
