@@ -41,7 +41,7 @@ button:active{transform:translateY(1px)}
 </style>
 </head>
 <body>
-<header><h1>Diachrone Terrain <small>· v183</small></h1><button id="bRes" title="Carte des réseaux (plans des DICT)">🗺</button><button id="bDrive" title="Google Drive">☁</button><span id="gps">GPS…</span></header>
+<header><h1>Diachrone Terrain <small>· v184</small></h1><button id="bRes" title="Carte des réseaux (plans des DICT)">🗺</button><button id="bDrive" title="Google Drive">☁</button><span id="gps">GPS…</span></header>
 <main>
   <div id="panneau"></div>
   <div class="carte-app"><div id="app"></div></div>
@@ -406,6 +406,7 @@ async function importeJson(texte,mode){            // mode : "remplace" | "ajout
     const pris=new Set(C.items.map(p=>String(p.num).toUpperCase()));
     for(const p of c.items){ if(pris.has(String(p.num).toUpperCase())) p.num=prochainNum(); C.items.push(p); pris.add(String(p.num).toUpperCase()); }
     for(const k of ["dossier","commune","objet","client"]) if(!C[k]&&c[k]) C[k]=c[k];
+    if(Array.isArray(c.rf) && c.rf.length){ C.rf=Array.isArray(C.rf)?C.rf:[]; for(const r of c.rf){ if(!r||!r.id) continue; const i=C.rf.findIndex(q=>q&&q.id===r.id); if(i>=0) C.rf[i]=r; else C.rf.push(r); } }
   } else { await finDesSuites(); await sauveMaintenant(); C=c; }
   OUVERT=null; sauve(); rendu(); return c;
 }
