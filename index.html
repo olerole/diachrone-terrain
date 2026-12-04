@@ -41,7 +41,7 @@ button:active{transform:translateY(1px)}
 </style>
 </head>
 <body>
-<header><h1>Diachrone Terrain <small>· v178</small></h1><button id="bRes" title="Carte des réseaux (plans des DICT)">🗺</button><button id="bDrive" title="Google Drive">☁</button><span id="gps">GPS…</span></header>
+<header><h1>Diachrone Terrain <small>· v183</small></h1><button id="bRes" title="Carte des réseaux (plans des DICT)">🗺</button><button id="bDrive" title="Google Drive">☁</button><span id="gps">GPS…</span></header>
 <main>
   <div id="panneau"></div>
   <div class="carte-app"><div id="app"></div></div>
@@ -266,7 +266,7 @@ async function demarre(){
   try{ const id=await DB.get("meta","courant"); if(id) C=await DB.get("chantiers",id)||null; }catch(e){}
   if(!C) C=nouveau(); normaliseChantier(C); reprise(); return C;
 }
-function normaliseChantier(c){ c.items=(c.items||[]).map(p=>{ const q=pelleVide(p); q.photos=[(p.photos||[])[0]||null,(p.photos||[])[1]||null]; q.couches=(p.couches&&p.couches.length?p.couches:q.couches).map(k=>Object.assign({toit:"",litho:"",desc:"",tenue:"-",rem:""},k)); return q; }); return c; }
+function normaliseChantier(c){ c.rf=Array.isArray(c.rf)?c.rf.filter(r=>r&&r.id):[]; c.items=(c.items||[]).map(p=>{ const q=pelleVide(p); q.photos=[(p.photos||[])[0]||null,(p.photos||[])[1]||null]; q.couches=(p.couches&&p.couches.length?p.couches:q.couches).map(k=>Object.assign({toit:"",litho:"",desc:"",tenue:"-",rem:""},k)); return q; }); return c; }
 function signale(){ for(const f of ecouteurs) try{ f(C); }catch(e){ console.error(e); } }
 function sauve(sansSignal){ if(!C) return; C.modifie=Date.now(); clearTimeout(tSauve);
   tSauve=setTimeout(async()=>{ try{ await DB.put("chantiers",JSON.parse(JSON.stringify(C))); await DB.put("meta",C.id,"courant"); }catch(e){ etat("Sauvegarde sur l'appareil impossible : "+(e.message||e),"err"); } },250);
@@ -555,14 +555,88 @@ function chantierHtml(){
     (ch?'<label class="pel-l"><span>N° de dossier</span><input data-ch="dossier" value="'+X(C.dossier)+'" placeholder="2026-…"></label>'+
         '<label class="pel-l"><span>Commune</span><input data-ch="commune" value="'+X(C.commune)+'"></label>':'')+
   '</div>'; }
+/* ---------- v183 : reconnaissances de fondation (RF) — fiche, 2 photos, photo lointaine avec repère ----------
+   Les photos des RF sont gardées dans la fiche (JPEG réduit à 1600 px) : elles partent avec le chantier (« Envoyer au bureau »,
+   fichier .json, Drive) et Diachrone les reprend telles quelles (onglet Pelles, carte « Reconnaissances de fondation »). */
+const RF_FAC=["","Nord","Nord-Est","Est","Sud-Est","Sud","Sud-Ouest","Ouest","Nord-Ouest"];
+const RF_BAT=["villa existante","bâtisse existante","maison existante","bâtiment existant","ferme existante","chalet existant"];
+const RF_L={mur:[["beton","Béton"],["pierres","Pierres maçonnées"],["parpaings","Parpaings"],["briques","Briques"]],
+  fond:[["semelle","Semelle filante"],["mur","« Mur fondation »"]], mat:[["coffre","Béton coffré"],["coule","Béton coulé en place"],["pierres","Pierres maçonnées"]],
+  ancrage:[["repose","reposent sur"],["ancree","ancrées dans"]], drain:[["aucun","Aucun"],["drain","Drain PVC Ø 100 + massif drainant"]],
+  protection:[["aucune","Aucune"],["delta","DELTA MS"],["hourdis","Hourdis creux"],["bitume","Enduit bitumineux"]]};
+let RF_OUV=null;
+function rfVideT(n){ return {id:uid(), nom:"RF"+n, facade:"", batiment:"villa existante", mur:"beton", murEp:"", fond:"semelle", mat:"coffre", debord:"", hautSem:"", base:"",
+  nonAtteinte:false, prof:"", dallage:"", ancienTn:"", tnNgf:"", assise:"", ancrage:"repose", els:"", drain:"aucun", protection:"aucune", horizons:"", photos:[], loin:null, rem:"",
+  lat:null, lon:null, cree:Date.now()}; }
+function rfNumT(){ let m=0; for(const r of C.rf||[]){ const k=/^RF\s*(\d+)$/i.exec(String(r.nom||"").trim()); if(k) m=Math.max(m,+k[1]); } return m+1; }
+const rfOpt=(L,v)=>L.map(([a,b])=>'<option value="'+X(a)+'"'+(a===v?" selected":"")+'>'+X(b)+'</option>').join("");
+function rfTitreT(r){ const b=String(r.batiment||"").trim(), de=/^(bâtiment|chalet|garage)/i.test(b)?"du ":"de la "; return r.nom+(r.facade?" — façade "+r.facade+" "+de+b:(b?" — "+b:"")); }
+function rfEtatT(r){ const m=[]; if(!(r.photos||[]).filter(Boolean).length) m.push("photos"); if(!r.loin) m.push("photo lointaine"); else if(r.loin.u==null) m.push("repère sur la photo lointaine");
+  if(!r.base && !r.nonAtteinte) m.push("profondeur de la base"); if(!r.murEp) m.push("épaisseur du mur"); return m; }
+function rfCarteT(r){ const o=RF_OUV===r.id, m=rfEtatT(r);
+  const lab=(t,h)=>'<label class="pel-l"><span>'+t+'</span>'+h+'</label>', inp=(k,ph,mode)=>'<input data-rk="'+k+'" value="'+X(r[k]==null?"":r[k])+'"'+(ph?' placeholder="'+X(ph)+'"':'')+(mode?' inputmode="'+mode+'"':'')+'>';
+  const sel=(k,L)=>'<select data-rk="'+k+'">'+rfOpt(L,r[k])+'</select>';
+  const slot=(k,lib)=>{ const src=k===2?(r.loin&&r.loin.src):(r.photos||[])[k];
+    return '<div class="pel-slot'+(src?" plein":"")+'">'+(src?(k===2?'<canvas class="rf-loin" data-rfid="'+X(r.id)+'" style="width:100%;cursor:crosshair;border-radius:6px"></canvas>':'<img src="'+src+'" alt="'+lib+'">'):'<div class="pel-lib">'+lib+'</div>')+
+      '<div class="pel-sb"><button data-rfa="cam" data-k="'+k+'">📷'+(src?"":" Prendre")+'</button>'+(src?'<button data-rfa="rmp" data-k="'+k+'" title="Retirer">✕</button>':'<button class="ghost" data-rfa="gal" data-k="'+k+'">Galerie</button>')+'</div>'+
+      (k===2&&src?'<div class="pel-cap">'+(r.loin.u==null?"Touche la reconnaissance sur la photo":"Repère posé — touche ailleurs pour le déplacer")+'</div>':'')+'</div>'; };
+  return '<div class="pel-carte'+(o?" ouvert":"")+'" data-rfid="'+X(r.id)+'"><div class="pel-tete" data-rfa="ouvre"><b>'+X(rfTitreT(r))+'</b>'+
+    '<span style="font-size:12px;color:'+(m.length?"var(--pm)":"#15803D")+'">'+(m.length?"à compléter : "+m.join(", "):"complète")+'</span></div>'+
+    (o?'<div class="pel-ed">'+
+      '<div><div class="pel-h">Photos de la reconnaissance</div><div class="pel-photos">'+slot(0,"Photo 1")+slot(1,"Photo 2")+'</div></div>'+
+      '<div><div class="pel-h">Photo lointaine (localisation)</div><div class="pel-photos" style="grid-template-columns:1fr">'+slot(2,"Photo lointaine")+'</div></div>'+
+      '<div class="pel-g">'+lab("N°",inp("nom"))+lab("Façade",'<select data-rk="facade">'+RF_FAC.map(f=>'<option'+(f===r.facade?" selected":"")+'>'+X(f)+'</option>').join("")+'</select>')+
+        lab("Bâtiment",'<input data-rk="batiment" list="rf-bats" value="'+X(r.batiment)+'"><datalist id="rf-bats">'+RF_BAT.map(b=>'<option value="'+X(b)+'">').join("")+'</datalist>')+'</div>'+
+      '<div class="pel-g">'+lab("Mur",sel("mur",RF_L.mur))+lab("Épaisseur du mur (cm)",inp("murEp","ex. 20","decimal"))+lab("Fondation",sel("fond",RF_L.fond))+lab("Matériau",sel("mat",RF_L.mat))+'</div>'+
+      '<div class="pel-g">'+lab("Débord (cm)",inp("debord","ex. 10","decimal"))+lab("Hauteur semelle (cm)",inp("hautSem","ex. 30","decimal"))+lab("Base / TN (m)",inp("base","ex. 0,80","decimal"))+
+        '<label class="pel-l" style="flex-direction:row;align-items:center;gap:6px"><input type="checkbox" data-rk="nonAtteinte"'+(r.nonAtteinte?" checked":"")+'><span>base non atteinte à</span>'+inp("prof","0,60","decimal")+'<span>m</span></label></div>'+
+      '<div class="pel-g">'+lab("Dallage intérieur (cm au-dessus du TN)",inp("dallage","ex. 7","decimal"))+lab("Ancien TN (cm au-dessus)",inp("ancienTn","","decimal"))+lab("Couche d’assise",inp("assise","ex. morainique"))+lab("Assise",sel("ancrage",RF_L.ancrage))+'</div>'+
+      '<div class="pel-g">'+lab("Drainage",sel("drain",RF_L.drain))+lab("Protection",sel("protection",RF_L.protection))+'</div>'+
+      '<div>'+lab("Horizons côté extérieur (base en m + nom, un par ligne)",'<textarea data-rk="horizons" rows="3" placeholder="0,30 Terre végétale&#10;1,20 Moraines">'+X(r.horizons||"")+'</textarea>')+'</div>'+
+      '<div>'+lab("Remarques",'<textarea data-rk="rem" rows="2">'+X(r.rem||"")+'</textarea>')+'</div>'+
+      '<div class="pel-chips"><button class="ghost" data-rfa="sup">Supprimer '+X(r.nom)+'</button></div>'+
+    '</div>':'')+'</div>'; }
+function rfLoinDessin(cv,r){ if(!cv||!r.loin||!r.loin.src) return; const im=new Image(); im.onload=()=>{ const W=Math.min(1200,im.width), Hh=Math.round(W*im.height/im.width); cv.width=W; cv.height=Hh; const g=cv.getContext("2d"); g.drawImage(im,0,0,W,Hh);
+    if(r.loin.u!=null){ const cx=r.loin.u*W, cy=r.loin.v*Hh; g.strokeStyle="#E00000"; g.lineWidth=Math.max(3,W/160); g.beginPath(); g.ellipse(cx,cy,0.07*W,0.11*Hh,0,0,2*Math.PI); g.stroke();
+      const fs=Math.max(18,Math.round(W/24)); g.font="700 "+fs+"px sans-serif"; const tw=g.measureText(r.nom).width; let bx=cx-tw/2-fs*0.5, by=cy-0.11*Hh-fs*1.9; if(by<4) by=cy+0.11*Hh+fs*0.3;
+      g.fillStyle="#fff"; g.fillRect(bx,by,tw+fs,fs*1.5); g.strokeStyle="#000"; g.lineWidth=2; g.strokeRect(bx,by,tw+fs,fs*1.5); g.fillStyle="#000"; g.textBaseline="middle"; g.fillText(r.nom,bx+fs*0.5,by+fs*0.75); } }; im.src=r.loin.src; }
+function rfRenduT(){ const z=H&&H.querySelector(".rf-zone"); if(!z) return; const L=C.rf||(C.rf=[]);
+  z.innerHTML='<div class="pel-h" style="margin-top:16px">Reconnaissances de fondation</div><div class="pel-actions"><button class="pel-gros" data-rfa="nouv">+ RF'+rfNumT()+'</button></div>'+
+    (L.length?L.map(rfCarteT).join(""):'<div class="pel-vide">Aucune reconnaissance de fondation. « + RF » crée RF1 : 2 photos de la reconnaissance, une photo lointaine où tu touches la RF, puis les cotes relevées.</div>');
+  for(const cv of z.querySelectorAll("canvas.rf-loin")){ const r=L.find(q=>q.id===cv.dataset.rfid); rfLoinDessin(cv,r); } }
+async function rfJpegT(file){ let src=null;
+  try{ src=await createImageBitmap(file,{imageOrientation:"from-image"}); }catch(e){ try{ src=await decode(file,await file.arrayBuffer()); }catch(_){ throw new Error("photo illisible"); } }
+  const W0=src.width||src.naturalWidth, H0=src.height||src.naturalHeight, k=Math.min(1,1600/Math.max(W0,H0)), cv=document.createElement("canvas");
+  cv.width=Math.round(W0*k); cv.height=Math.round(H0*k); cv.getContext("2d").drawImage(src,0,0,cv.width,cv.height); return cv.toDataURL("image/jpeg",0.85); }
+function rfTeteT(c,r){ if(!c) return; const t=c.querySelector(".pel-tete b"); if(t) t.textContent=rfTitreT(r);
+  const m=rfEtatT(r), s=c.querySelector(".pel-tete span"); if(s){ s.textContent=m.length?"à compléter : "+m.join(", "):"complète"; s.style.color=m.length?"var(--pm)":"#15803D"; } }
+function rfLiaisons(){ const z=H&&H.querySelector(".rf-zone"); if(!z || z._rf) return; z._rf=true;
+  z.addEventListener("click",async ev=>{
+    const cv=ev.target.closest("canvas.rf-loin"); if(cv){ const r=(C.rf||[]).find(q=>q.id===cv.dataset.rfid); if(!r||!r.loin) return; const b=cv.getBoundingClientRect();
+      r.loin.u=(ev.clientX-b.left)/b.width; r.loin.v=(ev.clientY-b.top)/b.height; sauve(); rfLoinDessin(cv,r); rfTeteT(cv.closest(".pel-carte"),r); const cap=cv.parentNode.querySelector(".pel-cap"); if(cap) cap.textContent="Repère posé — touche ailleurs pour le déplacer"; return; }
+    const b=ev.target.closest("[data-rfa]"); if(!b) return; const a=b.dataset.rfa, el=b.closest("[data-rfid]"), r=el?(C.rf||[]).find(q=>q.id===el.dataset.rfid):null;
+    if(a==="nouv"){ C.rf=C.rf||[]; const q=rfVideT(rfNumT()); C.rf.push(q); RF_OUV=q.id; sauve(); rfRenduT(); etat(q.nom+" créée — prends les 2 photos de la reconnaissance et la photo lointaine.","ok");
+      if(OPT.mobile && GPS && GPS.releve) GPS.releve(12000).then(g=>{ if(g && q.lat==null){ q.lat=g.lat; q.lon=g.lon; sauve(true); } }).catch(()=>{}); return; }
+    if(!r) return;
+    if(a==="ouvre"){ RF_OUV=RF_OUV===r.id?null:r.id; rfRenduT(); return; }
+    if(a==="sup"){ if(!confirm("Supprimer "+r.nom+" ?")) return; C.rf=C.rf.filter(q=>q!==r); sauve(); rfRenduT(); return; }
+    if(a==="cam"||a==="gal"){ ev.preventDefault(); const k=+b.dataset.k; const fs=await choisitFichier(a==="cam",false); if(!fs.length) return;
+      etat(r.nom+" : photo en préparation…"); try{ const u=await rfJpegT(fs[0]); if(k===2) r.loin={src:u,u:null,v:null}; else { r.photos=r.photos||[]; r.photos[k]=u; }
+        sauve(); rfRenduT(); etat(r.nom+" : photo "+(k===2?"lointaine enregistrée — touche la reconnaissance sur la photo":(k+1)+" enregistrée")+".","ok");
+        if(a==="cam" && window.TEL) try{ window.TEL.copie(fs[0],r.nom+(k===2?"-localisation":"-photo"+(k+1)),Date.now()); }catch(_){} }
+      catch(e){ etat(r.nom+" : "+(e.message||e),"err"); } return; }
+    if(a==="rmp"){ const k=+b.dataset.k; if(k===2) r.loin=null; else if(r.photos) r.photos[k]=null; sauve(); rfRenduT(); return; } });
+  const maj=ev=>{ const el=ev.target; if(!el.dataset || !el.dataset.rk) return; const c=el.closest("[data-rfid]"), r=c?(C.rf||[]).find(q=>q.id===c.dataset.rfid):null; if(!r) return;
+    r[el.dataset.rk]=el.type==="checkbox"?el.checked:el.value; sauve(true); rfTeteT(c,r); };
+  z.addEventListener("input",maj); z.addEventListener("change",maj); }
 function rendu(){
   if(!H) return; styles();
   H.innerHTML=chantierHtml()+'<div class="pel-actions">'+
     '<button class="pel-gros" data-a="nouv">+ Pelle '+X(prochainNum())+'</button>'+
     (OPT.actions||[]).map((a,i)=>'<button class="'+(a.principal?"":"ghost")+'" data-act="'+i+'">'+X(a.lib)+'</button>').join("")+
-    '</div>'+(OPT.etat?'':'<div class="status pel-st"></div>')+'<div class="pel-liste"></div>';
+    '</div>'+(OPT.etat?'':'<div class="status pel-st"></div>')+'<div class="pel-liste"></div><div class="rf-zone"></div>';
   stEl=H.querySelector(".pel-st");
-  renduListe();
+  renduListe(); try{ rfRenduT(); rfLiaisons(); }catch(e){ console.error(e); }
 }
 function renduListe(){ const L=H&&H.querySelector(".pel-liste"); if(!L) return;
   L.innerHTML=C.items.length?C.items.map(carteHtml).join(""):'<div class="pel-vide">Aucune pelle. « + Pelle » crée PM1 ; prends ensuite les 2 photos sur place : la position de la pelle en est tirée.</div>';
