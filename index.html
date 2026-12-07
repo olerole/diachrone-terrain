@@ -41,7 +41,7 @@ button:active{transform:translateY(1px)}
 </style>
 </head>
 <body>
-<header><h1>Diachrone Terrain <small>· v192</small></h1><button id="bRes" title="Carte des réseaux (plans des DICT)">🗺</button><button id="bDrive" title="Google Drive">☁</button><span id="gps">GPS…</span></header>
+<header><h1>Diachrone Terrain <small>· v205</small></h1><button id="bRes" title="Carte des réseaux (plans des DICT)">🗺</button><button id="bDrive" title="Google Drive">☁</button><span id="gps">GPS…</span></header>
 <main>
   <div id="panneau"></div>
   <div class="carte-app"><div id="app"></div></div>
@@ -369,14 +369,22 @@ const b64De=b=>new Promise((res,rej)=>{ const r=new FileReader(); r.onload=()=>r
 const blobDeB64=(s,type)=>{ const bin=atob(String(s).replace(/^data:[^,]*,/,"")), u=new Uint8Array(bin.length); for(let i=0;i<bin.length;i++) u[i]=bin.charCodeAt(i); return new Blob([u],{type:type||"image/jpeg"}); };
 function nomFichier(ext,suffixe){ const d=(C.date||auj()).replace(/-/g,""), ref=String(C.dossier||C.commune||"chantier").replace(/[^\w\-]+/g,"_").replace(/^_+|_+$/g,"");
   return d+"-"+(suffixe||"Pelles")+"-"+ref+"."+ext; }
-async function exporteJson(){
+async function exporteJson(opt){
   if(ENCOURS.size){ etat("Dernière photo en cours d’enregistrement…"); await finDesSuites(); }          // v178 : photos complètes (format, position) avant l'envoi
   await sauveMaintenant();
-  const c=JSON.parse(JSON.stringify(C)); c.format=FORMAT; c.exporte=new Date().toISOString();
-  for(const p of c.items) for(const ph of p.photos) if(ph){ const b=await blobDe(ph.id); if(b) ph.jpeg=await b64De(b); }
-  for(const z of c.zig||[]){ const b=await blobDe(z.id); if(b) z.jpeg=await b64De(b); }                     // v162 : photos du site (ZIG)
+  const max=opt&&opt.max||0, al=b=>max?allegeJpeg(b,max,0.8):Promise.resolve(b);                       // v205 : photos allégées pour l'envoi (croquis RF non touchés)
+  const c=JSON.parse(JSON.stringify(C)); c.format=FORMAT; c.exporte=new Date().toISOString(); if(max) c.allege=max;
+  for(const p of c.items) for(const ph of p.photos) if(ph){ const b=await blobDe(ph.id); if(b) ph.jpeg=await b64De(await al(b)); }
+  for(const z of c.zig||[]){ const b=await blobDe(z.id); if(b) z.jpeg=await b64De(await al(b)); }                     // v162 : photos du site (ZIG)
+  if(max) for(const r of c.rf||[]){ if(Array.isArray(r.photos)) r.photos=await Promise.all(r.photos.map(u=>u?allegeUrl(u,max):u)); if(r.loin&&r.loin.src) r.loin.src=await allegeUrl(r.loin.src,max); }
   return new File([JSON.stringify(c)],nomFichier("json"),{type:"application/json"});
 }
+async function allegeJpeg(blob,max,q){ try{ const bm=await createImageBitmap(blob), k=Math.min(1,max/Math.max(bm.width,bm.height));
+    if(k>=1 && blob.size<=max*max*0.25){ bm.close&&bm.close(); return blob; }
+    const cv=document.createElement("canvas"); cv.width=Math.round(bm.width*k); cv.height=Math.round(bm.height*k); cv.getContext("2d").drawImage(bm,0,0,cv.width,cv.height); bm.close&&bm.close();
+    const b=await new Promise(r=>cv.toBlob(r,"image/jpeg",q)); return b&&b.size<blob.size?b:blob; }catch(e){ return blob; } }
+async function allegeUrl(u,max){ try{ if(!/^data:image\//.test(u)) return u; const b=await (await fetch(u)).blob(), a=await allegeJpeg(b,max,0.8); if(a===b) return u;
+    return await new Promise((res,rej)=>{ const r=new FileReader(); r.onload=()=>res(String(r.result)); r.onerror=()=>rej(r.error); r.readAsDataURL(a); }); }catch(e){ return u; } }
 async function lisJson(texte){
   const d=JSON.parse(texte);
   if(d && d.type==="diachrone-chantier")                          // v189 : chantier préparé dans Diachrone (Fiche terrain)
@@ -677,7 +685,7 @@ const RF_L={mur:[["beton","Béton"],["pierres","Pierres maçonnées"],["parpaing
   protection:[["aucune","Aucune"],["delta","DELTA MS"],["hourdis","Hourdis creux"],["bitume","Enduit bitumineux"]]};
 let RF_OUV=null;
 function rfVideT(n){ return {id:uid(), nom:"RF"+n, facade:"", batiment:"villa existante", mur:"beton", murEp:"", fond:"semelle", mat:"coffre", debord:"", hautSem:"", base:"",
-  nonAtteinte:false, prof:"", dallage:"", ancienTn:"", tnNgf:"", assise:"", ancrage:"repose", els:"", drain:"aucun", protection:"aucune", horizons:"", photos:[], loin:null, rem:"",
+  nonAtteinte:false, prof:"", dallage:"", ancienTn:"", tnNgf:"", assise:"", ancrage:"repose", els:"", drain:"aucun", protection:"aucune", horizons:"", photos:[], loin:null, croquis:null, rem:"",
   lat:null, lon:null, cree:Date.now()}; }
 function rfNumT(){ let m=0; for(const r of C.rf||[]){ const k=/^RF\s*(\d+)$/i.exec(String(r.nom||"").trim()); if(k) m=Math.max(m,+k[1]); } return m+1; }
 const rfOpt=(L,v)=>L.map(([a,b])=>'<option value="'+X(a)+'"'+(a===v?" selected":"")+'>'+X(b)+'</option>').join("");
@@ -687,7 +695,7 @@ function rfEtatT(r){ const m=[]; if(!(r.photos||[]).filter(Boolean).length) m.pu
 function rfCarteT(r){ const o=RF_OUV===r.id, m=rfEtatT(r);
   const lab=(t,h)=>'<label class="pel-l"><span>'+t+'</span>'+h+'</label>', inp=(k,ph,mode)=>'<input data-rk="'+k+'" value="'+X(r[k]==null?"":r[k])+'"'+(ph?' placeholder="'+X(ph)+'"':'')+(mode?' inputmode="'+mode+'"':'')+'>';
   const sel=(k,L)=>'<select data-rk="'+k+'">'+rfOpt(L,r[k])+'</select>';
-  const slot=(k,lib)=>{ const src=k===2?(r.loin&&r.loin.src):(r.photos||[])[k];
+  const slot=(k,lib)=>{ const src=k===2?(r.loin&&r.loin.src):k===3?r.croquis:(r.photos||[])[k];
     return '<div class="pel-slot'+(src?" plein":"")+'">'+(src?(k===2?'<canvas class="rf-loin" data-rfid="'+X(r.id)+'" style="width:100%;cursor:crosshair;border-radius:6px"></canvas>':'<img src="'+src+'" alt="'+lib+'">'):'<div class="pel-lib">'+lib+'</div>')+
       '<div class="pel-sb"><button data-rfa="cam" data-k="'+k+'">📷'+(src?"":" Prendre")+'</button>'+(src?'<button data-rfa="rmp" data-k="'+k+'" title="Retirer">✕</button>':'<button class="ghost" data-rfa="gal" data-k="'+k+'">Galerie</button>')+'</div>'+
       (k===2&&src?'<div class="pel-cap">'+(r.loin.u==null?"Touche la reconnaissance sur la photo":"Repère posé — touche ailleurs pour le déplacer")+'</div>':'')+'</div>'; };
@@ -696,6 +704,8 @@ function rfCarteT(r){ const o=RF_OUV===r.id, m=rfEtatT(r);
     (o?'<div class="pel-ed">'+
       '<div><div class="pel-h">Photos de la reconnaissance</div><div class="pel-photos">'+slot(0,"Photo 1")+slot(1,"Photo 2")+'</div></div>'+
       '<div><div class="pel-h">Photo lointaine (localisation)</div><div class="pel-photos" style="grid-template-columns:1fr">'+slot(2,"Photo lointaine")+'</div></div>'+
+      '<div><div class="pel-h">Croquis de la reconnaissance (schéma fait à la main)</div><div class="pel-photos" style="grid-template-columns:1fr">'+slot(3,"Photo du croquis")+'</div>'+
+        '<div class="pel-cap" style="margin-top:4px">Diachrone lit les cotes du croquis (onglet Reco). Pour une lecture sûre, écris un mot à côté de chaque cote : « mur 20 », « débord 25 », « semelle 30 », « base 0,90 », « drain », « delta ».</div></div>'+
       '<div class="pel-g">'+lab("N°",inp("nom"))+lab("Façade",'<select data-rk="facade">'+RF_FAC.map(f=>'<option'+(f===r.facade?" selected":"")+'>'+X(f)+'</option>').join("")+'</select>')+
         lab("Bâtiment",'<input data-rk="batiment" list="rf-bats" value="'+X(r.batiment)+'"><datalist id="rf-bats">'+RF_BAT.map(b=>'<option value="'+X(b)+'">').join("")+'</datalist>')+'</div>'+
       '<div class="pel-g">'+lab("Mur",sel("mur",RF_L.mur))+lab("Épaisseur du mur (cm)",inp("murEp","ex. 20","decimal"))+lab("Fondation",sel("fond",RF_L.fond))+lab("Matériau",sel("mat",RF_L.mat))+'</div>'+
@@ -719,6 +729,18 @@ async function rfJpegT(file){ let src=null;
   try{ src=await createImageBitmap(file,{imageOrientation:"from-image"}); }catch(e){ try{ src=await decode(file,await file.arrayBuffer()); }catch(_){ throw new Error("photo illisible"); } }
   const W0=src.width||src.naturalWidth, H0=src.height||src.naturalHeight, k=Math.min(1,1600/Math.max(W0,H0)), cv=document.createElement("canvas");
   cv.width=Math.round(W0*k); cv.height=Math.round(H0*k); cv.getContext("2d").drawImage(src,0,0,cv.width,cv.height); return cv.toDataURL("image/jpeg",0.85); }
+async function rfCroquisT(file){ let src=null;
+  try{ src=await createImageBitmap(file,{imageOrientation:"from-image"}); }catch(e){ try{ src=await decode(file,await file.arrayBuffer()); }catch(_){ throw new Error("photo illisible"); } }
+  const W0=src.width||src.naturalWidth, H0=src.height||src.naturalHeight;
+  for(const [max,q] of [[2200,0.82],[1900,0.78],[1600,0.75],[1400,0.7]]){
+    const k=Math.min(1,max/Math.max(W0,H0)), cv=document.createElement("canvas"); cv.width=Math.round(W0*k); cv.height=Math.round(H0*k);
+    const g=cv.getContext("2d"); g.drawImage(src,0,0,cv.width,cv.height);
+    const im=g.getImageData(0,0,cv.width,cv.height), d=im.data, hist=new Uint32Array(256);
+    for(let i=0;i<d.length;i+=4){ const y=(d[i]*299+d[i+1]*587+d[i+2]*114)/1000|0; d[i]=y; hist[y]++; }
+    let n=0, lo=0, hi=255; const N=d.length/4; for(let v=0;v<256;v++){ n+=hist[v]; if(n>N*0.01){ lo=v; break; } } n=0; for(let v=255;v>=0;v--){ n+=hist[v]; if(n>N*0.02){ hi=v; break; } }
+    const e=255/Math.max(30,hi-lo); for(let i=0;i<d.length;i+=4){ const y=Math.max(0,Math.min(255,(d[i]-lo)*e)); d[i]=d[i+1]=d[i+2]=y; }
+    g.putImageData(im,0,0); const u=cv.toDataURL("image/jpeg",q); if(u.length*0.75<1.9e6) return u; }
+  throw new Error("croquis trop lourd"); }
 function rfTeteT(c,r){ if(!c) return; const t=c.querySelector(".pel-tete b"); if(t) t.textContent=rfTitreT(r);
   const m=rfEtatT(r), s=c.querySelector(".pel-tete span"); if(s){ s.textContent=m.length?"à compléter : "+m.join(", "):"complète"; s.style.color=m.length?"var(--pm)":"#15803D"; } }
 function rfLiaisons(){ const z=H&&H.querySelector(".rf-zone"); if(!z || z._rf) return; z._rf=true;
@@ -732,11 +754,11 @@ function rfLiaisons(){ const z=H&&H.querySelector(".rf-zone"); if(!z || z._rf) r
     if(a==="ouvre"){ RF_OUV=RF_OUV===r.id?null:r.id; rfRenduT(); return; }
     if(a==="sup"){ if(!confirm("Supprimer "+r.nom+" ?")) return; C.rf=C.rf.filter(q=>q!==r); sauve(); rfRenduT(); return; }
     if(a==="cam"||a==="gal"){ ev.preventDefault(); const k=+b.dataset.k; const fs=await choisitFichier(a==="cam",false); if(!fs.length) return;
-      etat(r.nom+" : photo en préparation…"); try{ const u=await rfJpegT(fs[0]); if(k===2) r.loin={src:u,u:null,v:null}; else { r.photos=r.photos||[]; r.photos[k]=u; }
-        sauve(); rfRenduT(); etat(r.nom+" : photo "+(k===2?"lointaine enregistrée — touche la reconnaissance sur la photo":(k+1)+" enregistrée")+".","ok");
-        if(a==="cam" && window.TEL) try{ window.TEL.copie(fs[0],r.nom+(k===2?"-localisation":"-photo"+(k+1)),Date.now()); }catch(_){} }
+      etat(r.nom+" : photo en préparation…"); try{ const u=await (k===3?rfCroquisT(fs[0]):rfJpegT(fs[0])); if(k===2) r.loin={src:u,u:null,v:null}; else if(k===3) r.croquis=u; else { r.photos=r.photos||[]; r.photos[k]=u; }
+        sauve(); rfRenduT(); etat(r.nom+" : "+(k===2?"photo lointaine enregistrée — touche la reconnaissance sur la photo":k===3?"croquis enregistré — Diachrone le lira (onglet Reco)":"photo "+(k+1)+" enregistrée")+".","ok");
+        if(a==="cam" && window.TEL) try{ window.TEL.copie(fs[0],r.nom+(k===2?"-localisation":k===3?"-croquis":"-photo"+(k+1)),Date.now()); }catch(_){} }
       catch(e){ etat(r.nom+" : "+(e.message||e),"err"); } return; }
-    if(a==="rmp"){ const k=+b.dataset.k; if(k===2) r.loin=null; else if(r.photos) r.photos[k]=null; sauve(); rfRenduT(); return; } });
+    if(a==="rmp"){ const k=+b.dataset.k; if(k===2) r.loin=null; else if(k===3) r.croquis=null; else if(r.photos) r.photos[k]=null; sauve(); rfRenduT(); return; } });
   const maj=ev=>{ const el=ev.target; if(!el.dataset || !el.dataset.rk) return; const c=el.closest("[data-rfid]"), r=c?(C.rf||[]).find(q=>q.id===c.dataset.rfid):null; if(!r) return;
     r[el.dataset.rk]=el.type==="checkbox"?el.checked:el.value; sauve(true); rfTeteT(c,r); };
   z.addEventListener("input",maj); z.addEventListener("change",maj); }
@@ -852,7 +874,7 @@ return { FORMAT, LITHOS, TENUES, FINS, OUTILS, DESC, GPS, exifLit, estHeic, norm
 </script>
 <script>
 /* ===== Google Drive (v144) : script « Diachrone Drive » du compte Google de l'utilisateur, lié par le code copié dans Diachrone ===== */
-const DRV_LS="diachrone.terrain.drive", DRV_MORCEAU=6*1048576, DRV_RE=/^https:\/\/script\.google\.com\/macros\/s\/[\w-]{20,}\/exec$/;
+const DRV_LS="diachrone.terrain.drive", DRV_MORCEAU=6*1048576, DRV_TEXTE_MAX=20*1048576, DRV_ALLEGE_LS="diachrone.terrain.allege", DRV_RE=/^https:\/\/script\.google\.com\/macros\/s\/[\w-]{20,}\/exec$/;
 function drvPrefs(){ try{ return Object.assign({url:"",cle:"",compte:""},JSON.parse(localStorage.getItem(DRV_LS)||"{}")); }catch(e){ return {url:"",cle:"",compte:""}; } }
 function drvPrefsSet(o){ try{ localStorage.setItem(DRV_LS,JSON.stringify(Object.assign(drvPrefs(),o))); }catch(e){} }
 function drvPret(){ const p=drvPrefs(); return DRV_RE.test(p.url||"") && String(p.cle||"").length>=16; }
@@ -868,7 +890,10 @@ async function drvAppel(o,p){ p=p||drvPrefs(); if(!DRV_RE.test(p.url||"")||!p.cl
   let j; try{ j=await r.json(); }catch(e){ throw new Error("réponse illisible"); }
   if(!j || !j.ok) throw new Error((j&&j.err)||"refus du script"); return j; }
 const drvB64=b=>new Promise((res,rej)=>{ const r=new FileReader(); r.onload=()=>res(String(r.result).split(",")[1]||""); r.onerror=()=>rej(r.error); r.readAsDataURL(b); });
+function drvAllege(){ try{ return localStorage.getItem(DRV_ALLEGE_LS)!=="0"; }catch(e){ return true; } }
 async function drvEnvoie(o,blob,progres){
+  // v205 : fichier .json envoyé tel quel (texte) en une seule requête — pas de second encodage base64 (+33 %) ni de morceaux
+  if(/json/.test(blob.type||"") && blob.size<=DRV_TEXTE_MAX) return drvAppel(Object.assign({action:"ecrire", texte:await blob.text()},o));
   if(blob.size<=DRV_MORCEAU) return drvAppel(Object.assign({action:"ecrire", b64:await drvB64(blob)},o));
   const id=Date.now().toString(36)+Math.random().toString(36).slice(2,8), n=Math.ceil(blob.size/DRV_MORCEAU); let r=null;
   for(let i=0;i<n;i++){ const debut=i*DRV_MORCEAU; if(progres) progres(i,n);
@@ -886,14 +911,14 @@ async function drvEnvoie(o,blob,progres){
   await PEL.monte($("app"),{mobile:true, champsChantier:true, actions:[{lib:"Ouvrir un fichier…",f:ouvre}]});
   PEL.GPS.demarre(); gpsAff(PEL.GPS.der);
   async function envoie(){
-    const C=PEL.C; if(!C.items.length && !(C.zig||[]).length && !(C.points||[]).length){ st("Rien à envoyer : ni pelle, ni photo du site, ni position de sondage.","err"); return; }
+    const C=PEL.C; if(!C.items.length && !(C.zig||[]).length && !(C.points||[]).length && !(C.rf||[]).length){ st("Rien à envoyer : ni pelle, ni reconnaissance, ni photo du site, ni position de sondage.","err"); return; }
     const manque=C.items.filter(p=>PEL.verifie(p).length).map(p=>p.num);
     $("bEnvoi").disabled=true; st("Préparation du fichier (photos comprises)…");
-    try{ const f=await PEL.exporteJson();
+    try{ const al=drvAllege(), f=await PEL.exporteJson(al?{max:1280}:null), t0=Date.now();
       if(drvPret()){ const aff=/^\d{4}-\d{2,4}(-[0-9a-z]{1,3})?$/i.test(String(C.dossier||"").trim())?String(C.dossier).trim():"", nom=aff?aff+" - pelles.json":f.name;
-        try{ st("Envoi sur Google Drive ("+(f.size/1048576).toFixed(1).replace(".",",")+" Mo)…");
+        try{ st("Envoi sur Google Drive ("+(f.size/1048576).toFixed(1).replace(".",",")+" Mo"+(al?", photos allégées":"")+")…");
           await drvEnvoie({affaire:aff, commune:C.commune||"", type:"pelles", nom}, f, (i,n)=>st("Envoi sur Google Drive : morceau "+(i+1)+" / "+n+"…"));
-          st("✓ « "+nom+" » enregistré sur Google Drive"+(aff?" (Diachrone › "+aff+")":" (Diachrone › _sans numéro — Diachrone le retrouve par la commune ; indique le n° d'affaire si tu l'as)")+
+          st("✓ « "+nom+" » enregistré sur Google Drive en "+Math.max(1,Math.round((Date.now()-t0)/1000))+" s"+(aff?" (Diachrone › "+aff+")":" (Diachrone › _sans numéro — Diachrone le retrouve par la commune ; indique le n° d'affaire si tu l'as)")+
             ". Diachrone le reprend à l'ouverture de l'affaire."+(manque.length?" À compléter : "+manque.join(", ")+".":""),"ok"); return; }
         catch(e){ st("Google Drive : "+(e.message||e)+" — envoi du fichier à la place…","err"); await new Promise(z=>setTimeout(z,1500)); } }
       const r=await PEL.partage(f,"Pelles "+(C.dossier||C.commune||""),PEL.resume());
@@ -936,12 +961,14 @@ async function drvEnvoie(o,blob,progres){
     const p=drvPrefs(), lie=drvPret();
     h.innerHTML='<div class="carte-app"><b>☁ Google Drive</b><div class="aide" style="margin-top:4px">'+(lie?'Téléphone lié'+(p.compte?' au compte <b>'+p.compte.replace(/</g,"&lt;")+'</b>':'')+' : « Envoyer au bureau » dépose les pelles dans Mon Drive › Diachrone › n° d’affaire.':
       'Dans Diachrone (PC) : carte « Rapport Word » › Google Drive › Réglages › « Copier le code du téléphone », envoie-le sur ce téléphone (mail, SMS, AirDrop) puis colle-le ici.')+'</div>'+
+      '<label style="display:flex;gap:8px;align-items:flex-start;margin:8px 0;font-size:13px"><input type="checkbox" id="dAllege"'+(drvAllege()?" checked":"")+'><span>Photos allégées à l’envoi (1 280 px) : envoi environ deux fois plus rapide ; les originaux restent dans le téléphone, les croquis des RF gardent leur définition.</span></label>'+
       '<textarea id="dCode" class="champ-code" placeholder="DIACHRONE-DRIVE:…" autocapitalize="off" autocorrect="off" spellcheck="false"></textarea>'+
       '<div style="display:flex;gap:8px;flex-wrap:wrap"><button id="dLier">'+(lie?"Changer de code":"Lier")+'</button>'+(lie?'<button id="dTest" class="ghost">Tester</button><button id="dDelier" class="ghost">Délier</button>':'')+'</div>'+
       '<div id="dSt" class="status"></div></div>';
     const ds=(m,c)=>{ const e=$("dSt"); e.textContent=m; e.className="status"+(c?" "+c:""); };
     const teste=async p=>{ ds("Test de la liaison…"); try{ const r=await drvAppel({action:"ping"},p); drvPrefsSet({url:p.url,cle:p.cle,compte:r.compte||""}); ds("✓ Liaison établie"+(r.compte?" — compte "+r.compte:"")+".","ok"); majDrive(); return true; }
       catch(e){ ds("Échec : "+(e.message||e),"err"); return false; } };
+    $("dAllege").onchange=e=>{ try{ localStorage.setItem(DRV_ALLEGE_LS,e.target.checked?"1":"0"); }catch(_){} };
     $("dLier").onclick=async()=>{ const v=drvLitCode($("dCode").value); if(!v){ ds("Code non reconnu : il commence par « DIACHRONE-DRIVE: ».","err"); return; } await teste(v); };
     if($("dTest")) $("dTest").onclick=()=>teste(drvPrefs());
     if($("dDelier")) $("dDelier").onclick=()=>{ if(!confirm("Délier ce téléphone de Google Drive ?")) return; drvPrefsSet({url:"",cle:"",compte:""}); majDrive(); h.innerHTML=""; h.dataset.p=""; }; }
