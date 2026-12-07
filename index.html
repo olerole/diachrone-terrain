@@ -41,14 +41,14 @@ button:active{transform:translateY(1px)}
 </style>
 </head>
 <body>
-<header><h1>Diachrone Terrain <small>· v205</small></h1><button id="bRes" title="Carte des réseaux (plans des DICT)">🗺</button><button id="bDrive" title="Google Drive">☁</button><span id="gps">GPS…</span></header>
+<header><h1>Diachrone Terrain <small>· v207</small></h1><button id="bRes" title="Carte des réseaux (plans des DICT)">🗺</button><button id="bDrive" title="Google Drive">☁</button><span id="gps">GPS…</span></header>
 <main>
   <div id="panneau"></div>
   <div class="carte-app"><div id="app"></div></div>
   <div id="plus"></div>
   <p class="aide">Les pelles, les photos du site et les positions des sondages restent sur ce téléphone jusqu'à l'envoi. « Envoyer au bureau » dépose le tout sur Google Drive si le téléphone est lié (☁), sinon crée un fichier .json (photos comprises) à t'envoyer par mail ou à déposer dans le dossier de l'affaire ; dans Diachrone, onglet « Pelles » : « Importer du terrain (.json) ». La position de chaque pelle est relevée par le GPS du téléphone à la prise de la photo (le navigateur ne transmet pas la position enregistrée dans les photos) : prends les photos depuis le trou.</p>
 </main>
-<div id="bas"><button id="bEnvoi">Envoyer au bureau</button><button id="bFin" class="ghost" title="Avant de quitter le chantier : ce qui manque">✓ Fin de chantier</button><button id="bChantiers" class="ghost">Chantiers</button></div>
+<div id="bas"><button id="bEnvoi">Envoyer au bureau</button><span id="drvAv" hidden style="align-self:center;font-size:12px;opacity:.85;white-space:nowrap"></span><button id="bFin" class="ghost" title="Avant de quitter le chantier : ce qui manque">✓ Fin de chantier</button><button id="bChantiers" class="ghost">Chantiers</button></div>
 <script>
 /* ================= Pelles terrain — cœur (v132) =================
    Sondages à la pelle mécanique : saisie sur le terrain (2 photos par pelle prises directement), position tirée de la
@@ -373,10 +373,14 @@ async function exporteJson(opt){
   if(ENCOURS.size){ etat("Dernière photo en cours d’enregistrement…"); await finDesSuites(); }          // v178 : photos complètes (format, position) avant l'envoi
   await sauveMaintenant();
   const max=opt&&opt.max||0, al=b=>max?allegeJpeg(b,max,0.8):Promise.resolve(b);                       // v205 : photos allégées pour l'envoi (croquis RF non touchés)
+  const ref=opt&&opt.ref||null; let nRef=0;                                                                // v207 : photo déjà sur Google Drive → « drive:<id> »
   const c=JSON.parse(JSON.stringify(C)); c.format=FORMAT; c.exporte=new Date().toISOString(); if(max) c.allege=max;
-  for(const p of c.items) for(const ph of p.photos) if(ph){ const b=await blobDe(ph.id); if(b) ph.jpeg=await b64De(await al(b)); }
-  for(const z of c.zig||[]){ const b=await blobDe(z.id); if(b) z.jpeg=await b64De(await al(b)); }                     // v162 : photos du site (ZIG)
-  if(max) for(const r of c.rf||[]){ if(Array.isArray(r.photos)) r.photos=await Promise.all(r.photos.map(u=>u?allegeUrl(u,max):u)); if(r.loin&&r.loin.src) r.loin.src=await allegeUrl(r.loin.src,max); }
+  const jpeg=async id=>{ const b=await blobDe(id); if(!b) return null; const r=ref&&await ref({id,blob:b}); if(r){ nRef++; return r; } return await b64De(await al(b)); };
+  for(const p of c.items) for(const ph of p.photos) if(ph){ const j=await jpeg(ph.id); if(j) ph.jpeg=j; }
+  for(const z of c.zig||[]){ const j=await jpeg(z.id); if(j) z.jpeg=j; }                                          // v162 : photos du site (ZIG)
+  const url=async(u,croquis)=>{ if(!u) return u; const r=ref&&await ref({url:u,croquis}); if(r){ nRef++; return r; } return (max&&!croquis)?await allegeUrl(u,max):u; };
+  for(const r of c.rf||[]){ if(Array.isArray(r.photos)) r.photos=await Promise.all(r.photos.map(u=>url(u,false))); if(r.loin&&r.loin.src) r.loin.src=await url(r.loin.src,false); if(r.croquis) r.croquis=await url(r.croquis,true); }
+  if(nRef) c.photosDrive=nRef;
   return new File([JSON.stringify(c)],nomFichier("json"),{type:"application/json"});
 }
 async function allegeJpeg(blob,max,q){ try{ const bm=await createImageBitmap(blob), k=Math.min(1,max/Math.max(bm.width,bm.height));
@@ -868,7 +872,7 @@ return { FORMAT, LITHOS, TENUES, FINS, OUTILS, DESC, GPS, exifLit, estHeic, norm
   get C(){ return C; }, demarre, monte, rendu, renduListe, majCarte, ouvre, etat, sauve, sauveMaintenant, chantiers, bascule, nouveauChantier, supprimeChantier,
   ajoute, retire, renumerote, place, ajoutePhoto, retirePhoto, importePhotos, exporteJson, lisJson, importeJson, partage, resume, nomFichier,
   blobDe, urlDe, eauDe, verifie, permCalc, permKTxt, ecoute:f=>ecouteurs.add(f), get ouvert(){ return OUVERT; },
-  uid, rangePhoto, oubliePhoto, b64De, blobDeB64, choisitFichier };
+  uid, rangePhoto, oubliePhoto, b64De, blobDeB64, choisitFichier, allegeJpeg };
 })();
 
 </script>
@@ -881,10 +885,13 @@ function drvPret(){ const p=drvPrefs(); return DRV_RE.test(p.url||"") && String(
 function drvLitCode(t){ const m=/DIACHRONE-DRIVE:([A-Za-z0-9_-]+)/.exec(String(t||"")); if(!m) return null;
   try{ const b=m[1].replace(/-/g,"+").replace(/_/g,"/"), j=JSON.parse(decodeURIComponent(escape(atob(b+"===".slice((b.length+3)%4)))));
     return DRV_RE.test(j.u||"") && String(j.k||"").length>=16 ? {url:j.u, cle:j.k} : null; }catch(e){ return null; } }
-async function drvAppel(o,p){ p=p||drvPrefs(); if(!DRV_RE.test(p.url||"")||!p.cle) throw new Error("téléphone non lié");
+async function drvAppel(o,p,ms){ p=p||drvPrefs(); if(!DRV_RE.test(p.url||"")||!p.cle) throw new Error("téléphone non lié");
   let r, err=null;
-  for(let k=0;k<3;k++){ try{ r=await fetch(p.url,{method:"POST", body:JSON.stringify(Object.assign({cle:p.cle},o)), redirect:"follow", credentials:"omit", cache:"no-store"}); err=null; break; }
-    catch(e){ err=e; await new Promise(z=>setTimeout(z,1500*(k+1))); } }
+  for(let k=0;k<3;k++){ const ac=ms&&typeof AbortController!=="undefined"?new AbortController():null, tm=ac?setTimeout(()=>ac.abort(),ms):0;          // v207 : délai par requête
+    try{ r=await fetch(p.url,{method:"POST", body:JSON.stringify(Object.assign({cle:p.cle},o)), redirect:"follow", credentials:"omit", cache:"no-store", signal:ac?ac.signal:undefined}); err=null; }
+    catch(e){ err=(e&&e.name==="AbortError")?new Error("délai dépassé"):e; }
+    finally{ clearTimeout(tm); }
+    if(!err) break; await new Promise(z=>setTimeout(z,1500*(k+1))); }
   if(err) throw new Error("pas de réseau ("+(err.message||err)+")");
   if(!r.ok) throw new Error("HTTP "+r.status);
   let j; try{ j=await r.json(); }catch(e){ throw new Error("réponse illisible"); }
@@ -899,6 +906,79 @@ async function drvEnvoie(o,blob,progres){
   for(let i=0;i<n;i++){ const debut=i*DRV_MORCEAU; if(progres) progres(i,n);
     r=await drvAppel(Object.assign({action:"ecrire", b64:await drvB64(blob.slice(debut,Math.min(blob.size,debut+DRV_MORCEAU))), envoi:{id,i,n,debut,total:blob.size}},o)); }
   return r; }
+
+/* ===== v207 (07/12/2026) — « la durée des transferts depuis mon téléphone : plusieurs minutes, et cela ne fonctionne qu'avec un ou deux sondages ».
+   Avec le script Diachrone Drive 1.2, chaque photo (pelles, photos du site, RF, croquis) part seule sur Google Drive
+   (Diachrone › n° d'affaire › Photos terrain), dès qu'il y a du réseau, pendant le chantier, 3 à la fois. Son nom porte son empreinte :
+   une photo déjà envoyée ne repart jamais. « Envoyer au bureau » n'envoie plus que les photos qui manquent, puis la fiche
+   (quelques ko) où chaque photo est remplacée par « drive:<id> » ; Diachrone v207 va les chercher. Écran gardé allumé pendant l'envoi.
+   Script 1.1 ou moins : envoi d'avant (fiche avec les photos). ===== */
+const DRV_V_LS="diachrone.terrain.driveV", DRV_PH_LS="diachrone.terrain.photosDrive", DRV_AVANCE_LS="diachrone.terrain.avance";
+let DRV_ENVOI=false, DRV_AV=null, DRV_PH=null, tDrvAv=0;
+function drvPhotosOk(v){ const m=/^(\d+)\.(\d+)/.exec(String(v||"")); return !!m && (+m[1]>1 || (+m[1]===1 && +m[2]>=2)); }
+function drvVersionNote(v){ try{ localStorage.setItem(DRV_V_LS,JSON.stringify({u:drvPrefs().url,v:String(v||""),t:Date.now()})); }catch(e){} }
+async function drvVersion(force){ let o=null; try{ o=JSON.parse(localStorage.getItem(DRV_V_LS)||"null"); }catch(e){}
+  if(o && o.u!==drvPrefs().url) o=null;
+  if(o && !force && Date.now()-o.t<(drvPhotosOk(o.v)?6*3600e3:600e3)) return o.v;
+  if(!drvPret()) return "";
+  try{ const r=await drvAppel({action:"ping"},null,20000), v=String(r.version||"1.0"); drvVersionNote(v); return v; }catch(e){ return o?o.v:""; } }
+function drvAvanceOn(){ try{ return localStorage.getItem(DRV_AVANCE_LS)!=="0"; }catch(e){ return true; } }
+function drvAffaire(C){ const n=String((C&&C.dossier)||"").trim(); return /^\d{4}-\d{2,4}(-[0-9a-z]{1,3})?$/i.test(n)?n:""; }
+function drvTaille(n){ return n>=104858?(n/1048576).toFixed(1).replace(".",",")+" Mo":Math.max(1,Math.round(n/1024))+" ko"; }
+// photos déjà rangées sur Drive : empreinte-définition → [id du fichier, date] (propre au compte lié)
+function drvPhMap(){ const u=drvPrefs().url||""; if(!DRV_PH || DRV_PH.u!==u){ let o=null; try{ o=JSON.parse(localStorage.getItem(DRV_PH_LS)||"null"); }catch(e){} DRV_PH=(o&&o.u===u&&o.m)?o:{u,m:{}}; } return DRV_PH.m; }
+function drvPhNote(k,id){ const m=drvPhMap(); m[k]=[id,Date.now()]; const K=Object.keys(m);
+  if(K.length>4000) K.sort((a,b)=>m[a][1]-m[b][1]).slice(0,K.length-3500).forEach(x=>delete m[x]);
+  try{ localStorage.setItem(DRV_PH_LS,JSON.stringify(DRV_PH)); }catch(e){} }
+const DRV_EMP=new Map();
+async function drvEmpreinte(x){                 // x : {id, blob?} photo rangée dans le téléphone | {url} photo d'une RF (data:)
+  let b=null, memo;
+  if(x.id){ b=x.blob||await PEL.blobDe(x.id); if(!b) return ""; memo="i:"+x.id+":"+b.size; }
+  else { if(!x.url) return ""; memo="u:"+x.url.length+":"+x.url.slice(-64); }
+  if(DRV_EMP.has(memo)) return DRV_EMP.get(memo);
+  let h=""; try{ const buf=b?await b.arrayBuffer():new TextEncoder().encode(x.url), d=await crypto.subtle.digest("SHA-1",buf);
+    h=[...new Uint8Array(d)].slice(0,8).map(v=>v.toString(16).padStart(2,"0")).join(""); }catch(e){ h=""; }
+  if(h) DRV_EMP.set(memo,h); return h; }
+const drvCle=(h,reduite)=>h+"-"+(reduite&&drvAllege()?"1280":"o");
+async function drvRef(x){ const h=await drvEmpreinte(x); if(!h) return null; const e=drvPhMap()[drvCle(h,!x.croquis)]; return e?"drive:"+e[0]:null; }
+function drvPhotosDe(C){ const L=[], san=v=>String(v||"").replace(/[^\w\-]+/g,"_").replace(/^_+|_+$/g,"").slice(0,24)||"X";
+  for(const p of C.items||[]) (p.photos||[]).forEach((ph,k)=>{ if(ph&&ph.id) L.push({id:ph.id, lib:san(p.num)+"-"+(k+1), red:true}); });
+  (C.zig||[]).forEach((z,i)=>{ if(z&&z.id) L.push({id:z.id, lib:"SITE-"+(i+1), red:true}); });
+  for(const r of C.rf||[]){ if(!r) continue; (r.photos||[]).forEach((u,i)=>{ if(u) L.push({url:u, lib:san(r.nom)+"-photo"+(i+1), red:true}); });
+    if(r.loin&&r.loin.src) L.push({url:r.loin.src, lib:san(r.nom)+"-localisation", red:true});
+    if(r.croquis) L.push({url:r.croquis, lib:san(r.nom)+"-croquis", red:false}); }
+  return L; }
+// envoie les photos du chantier ouvert qui ne sont pas encore sur Drive ; progres(faites, à envoyer, déjà là)
+async function drvPhotosAvance(opt){ opt=opt||{};
+  if(DRV_AV){ if(!opt.forcer) return DRV_AV; try{ await Promise.race([DRV_AV,new Promise(z=>setTimeout(z,20000))]); }catch(e){} }
+  const tache=(async()=>{
+    const C=PEL.C; if(!C || !drvPret()) return {ok:false, raison:"non lié"};
+    const v=await drvVersion(); if(!drvPhotosOk(v)) return {ok:false, raison:"script", v};
+    const aff=drvAffaire(C), al=drvAllege(), L=drvPhotosDe(C), m=drvPhMap(), todo=[]; let deja=0;
+    for(const e of L){ const h=await drvEmpreinte(e); if(!h) continue; e.cle=drvCle(h,e.red); if(m[e.cle]) deja++; else todo.push(e); }
+    const total=todo.length; let faites=0, echecs=0; if(opt.progres) opt.progres(0,total,deja);
+    const une=async e=>{ try{ let b=e.id?await PEL.blobDe(e.id):await (await fetch(e.url)).blob(); if(!b) throw new Error("photo absente");
+        if(e.red && al) b=await PEL.allegeJpeg(b,1280,0.8);
+        const r=await drvAppel({action:"ecrire", type:"photo", affaire:aff, commune:C.commune||"", nom:e.lib+" - "+e.cle+".jpg", b64:await drvB64(b)},null,90000);
+        if(r && r.id) drvPhNote(e.cle,r.id); else echecs++; }
+      catch(err){ echecs++; }
+      faites++; if(opt.progres) opt.progres(faites,total,deja); };
+    const file=todo.slice();
+    await Promise.all([0,1,2].map(async()=>{ while(file.length){ if(opt.arret && opt.arret()) return; await une(file.shift()); } }));
+    return {ok:true, total:deja+total, deja, envoyees:faites-echecs, echecs:echecs+file.length};
+  })();
+  if(!opt.forcer) DRV_AV=tache;
+  try{ return await tache; } finally{ if(DRV_AV===tache) DRV_AV=null; } }
+function drvPlanifie(ms){ clearTimeout(tDrvAv); tDrvAv=setTimeout(drvFond,ms==null?15000:ms); }
+async function drvFond(){ const el=document.getElementById("drvAv");
+  if(!drvAvanceOn() || !drvPret() || document.hidden || DRV_ENVOI || (navigator.onLine===false)) return;
+  try{ const r=await drvPhotosAvance({progres:(i,n,d)=>{ if(el && n){ el.hidden=false; el.textContent="☁ "+(d+i)+"/"+(d+n); el.title="Photos rangées sur Google Drive au fil de l’eau"; } }, arret:()=>document.hidden||DRV_ENVOI});
+    if(el && r && r.ok){ el.hidden=!r.total; el.textContent=r.echecs?"☁ "+(r.total-r.echecs)+"/"+r.total:"☁ ✓";
+      el.title=r.echecs?(r.total-r.echecs)+" photo(s) sur "+r.total+" déjà sur Google Drive — les autres partiront dès que le réseau le permet":"Toutes les photos du chantier sont sur Google Drive"; }
+    if(r && r.ok && r.echecs) drvPlanifie(60000); }
+  catch(e){ drvPlanifie(60000); } }
+async function drvEveil(){ try{ if(navigator.wakeLock && !document.hidden) return await navigator.wakeLock.request("screen"); }catch(e){} return null; }
+function drvRelache(w){ try{ if(w) w.release(); }catch(e){} }
 </script>
 <script>
 (async function(){ "use strict";
@@ -912,19 +992,28 @@ async function drvEnvoie(o,blob,progres){
   PEL.GPS.demarre(); gpsAff(PEL.GPS.der);
   async function envoie(){
     const C=PEL.C; if(!C.items.length && !(C.zig||[]).length && !(C.points||[]).length && !(C.rf||[]).length){ st("Rien à envoyer : ni pelle, ni reconnaissance, ni photo du site, ni position de sondage.","err"); return; }
-    const manque=C.items.filter(p=>PEL.verifie(p).length).map(p=>p.num);
-    $("bEnvoi").disabled=true; st("Préparation du fichier (photos comprises)…");
-    try{ const al=drvAllege(), f=await PEL.exporteJson(al?{max:1280}:null), t0=Date.now();
-      if(drvPret()){ const aff=/^\d{4}-\d{2,4}(-[0-9a-z]{1,3})?$/i.test(String(C.dossier||"").trim())?String(C.dossier).trim():"", nom=aff?aff+" - pelles.json":f.name;
-        try{ st("Envoi sur Google Drive ("+(f.size/1048576).toFixed(1).replace(".",",")+" Mo"+(al?", photos allégées":"")+")…");
+    const manque=C.items.filter(p=>PEL.verifie(p).length).map(p=>p.num), fin=manque.length?" À compléter : "+manque.join(", ")+".":"";
+    $("bEnvoi").disabled=true; DRV_ENVOI=true; const eveil=await drvEveil(); st("Préparation de l’envoi…");
+    try{ const al=drvAllege(), t0=Date.now();
+      if(drvPret()){ const aff=drvAffaire(C), nom=aff?aff+" - pelles.json":PEL.nomFichier("json");
+        try{ let bilan=null;
+          if(drvPhotosOk(await drvVersion())){            // v207 : photos une par une (celles déjà sur Drive ne repartent pas), puis la fiche seule
+            bilan=await drvPhotosAvance({forcer:true, progres:(i,n,d)=>st(n?"Photos vers Google Drive : "+i+" / "+n+(d?" (et "+d+" déjà envoyée"+(d>1?"s":"")+")":"")+"…":"Photos déjà sur Google Drive ("+d+").")});
+            if(!bilan || !bilan.ok) bilan=null; }
+          st("Préparation de la fiche…");
+          const f=await PEL.exporteJson(Object.assign(al?{max:1280}:{}, bilan?{ref:drvRef}:{}));
+          st("Envoi de la fiche sur Google Drive ("+drvTaille(f.size)+(bilan?"":", photos comprises"+(al?", allégées":""))+")…");
           await drvEnvoie({affaire:aff, commune:C.commune||"", type:"pelles", nom}, f, (i,n)=>st("Envoi sur Google Drive : morceau "+(i+1)+" / "+n+"…"));
-          st("✓ « "+nom+" » enregistré sur Google Drive en "+Math.max(1,Math.round((Date.now()-t0)/1000))+" s"+(aff?" (Diachrone › "+aff+")":" (Diachrone › _sans numéro — Diachrone le retrouve par la commune ; indique le n° d'affaire si tu l'as)")+
-            ". Diachrone le reprend à l'ouverture de l'affaire."+(manque.length?" À compléter : "+manque.join(", ")+".":""),"ok"); return; }
+          const ph=bilan&&bilan.total?" — photos : "+(bilan.total-bilan.echecs)+" / "+bilan.total+" rangées sur Drive"+(bilan.echecs?", "+bilan.echecs+" jointe"+(bilan.echecs>1?"s":"")+" à la fiche":""):"";
+          st("✓ « "+nom+" » enregistré sur Google Drive en "+Math.max(1,Math.round((Date.now()-t0)/1000))+" s"+ph+(aff?" (Diachrone › "+aff+")":" (Diachrone › _sans numéro — Diachrone le retrouve par la commune ; indique le n° d'affaire si tu l'as)")+
+            ". Diachrone le reprend à l'ouverture de l'affaire."+fin,"ok"); return; }
         catch(e){ st("Google Drive : "+(e.message||e)+" — envoi du fichier à la place…","err"); await new Promise(z=>setTimeout(z,1500)); } }
+      st("Préparation du fichier (photos comprises)…");
+      const f=await PEL.exporteJson(al?{max:1280}:null);
       const r=await PEL.partage(f,"Pelles "+(C.dossier||C.commune||""),PEL.resume());
-      st(r==="annule"?"Envoi annulé.":"« "+f.name+" » ("+(f.size/1048576).toFixed(1).replace(".",",")+" Mo) "+(r==="partage"?"transmis":"téléchargé")+"."+(manque.length?" À compléter : "+manque.join(", ")+".":""),r==="annule"?"":"ok"); }
+      st(r==="annule"?"Envoi annulé.":"« "+f.name+" » ("+drvTaille(f.size)+") "+(r==="partage"?"transmis":"téléchargé")+"."+fin,r==="annule"?"":"ok"); }
     catch(e){ st("Envoi impossible : "+(e.message||e),"err"); }
-    finally{ $("bEnvoi").disabled=false; } }
+    finally{ $("bEnvoi").disabled=false; DRV_ENVOI=false; drvRelache(eveil); drvPlanifie(); } }
   async function ouvre(){
     const i=document.createElement("input"); i.type="file"; i.accept=".json,application/json"; i.onchange=async()=>{ const f=i.files[0]; if(!f) return;
       try{ const mode=PEL.C.items.length&&!confirm("Remplacer les pelles en cours par celles du fichier ?\n(Annuler : les ajouter)")?"ajoute":"remplace";
@@ -962,18 +1051,23 @@ async function drvEnvoie(o,blob,progres){
     h.innerHTML='<div class="carte-app"><b>☁ Google Drive</b><div class="aide" style="margin-top:4px">'+(lie?'Téléphone lié'+(p.compte?' au compte <b>'+p.compte.replace(/</g,"&lt;")+'</b>':'')+' : « Envoyer au bureau » dépose les pelles dans Mon Drive › Diachrone › n° d’affaire.':
       'Dans Diachrone (PC) : carte « Rapport Word » › Google Drive › Réglages › « Copier le code du téléphone », envoie-le sur ce téléphone (mail, SMS, AirDrop) puis colle-le ici.')+'</div>'+
       '<label style="display:flex;gap:8px;align-items:flex-start;margin:8px 0;font-size:13px"><input type="checkbox" id="dAllege"'+(drvAllege()?" checked":"")+'><span>Photos allégées à l’envoi (1 280 px) : envoi environ deux fois plus rapide ; les originaux restent dans le téléphone, les croquis des RF gardent leur définition.</span></label>'+
+      '<label style="display:flex;gap:8px;align-items:flex-start;margin:8px 0;font-size:13px"><input type="checkbox" id="dAvance"'+(drvAvanceOn()?" checked":"")+'><span>Photos envoyées au fil de l’eau : chaque photo part seule sur Google Drive dès qu’il y a du réseau, une seule fois ; à la fin, « Envoyer au bureau » ne transmet plus que la fiche et les photos qui manquent (script Diachrone Drive 1.2).</span></label>'+
       '<textarea id="dCode" class="champ-code" placeholder="DIACHRONE-DRIVE:…" autocapitalize="off" autocorrect="off" spellcheck="false"></textarea>'+
       '<div style="display:flex;gap:8px;flex-wrap:wrap"><button id="dLier">'+(lie?"Changer de code":"Lier")+'</button>'+(lie?'<button id="dTest" class="ghost">Tester</button><button id="dDelier" class="ghost">Délier</button>':'')+'</div>'+
       '<div id="dSt" class="status"></div></div>';
     const ds=(m,c)=>{ const e=$("dSt"); e.textContent=m; e.className="status"+(c?" "+c:""); };
-    const teste=async p=>{ ds("Test de la liaison…"); try{ const r=await drvAppel({action:"ping"},p); drvPrefsSet({url:p.url,cle:p.cle,compte:r.compte||""}); ds("✓ Liaison établie"+(r.compte?" — compte "+r.compte:"")+".","ok"); majDrive(); return true; }
+    const teste=async p=>{ ds("Test de la liaison…"); try{ const r=await drvAppel({action:"ping"},p); drvPrefsSet({url:p.url,cle:p.cle,compte:r.compte||""}); const v=String(r.version||"1.0"); drvVersionNote(v);
+        ds("✓ Liaison établie"+(r.compte?" — compte "+r.compte:"")+", script v"+v+(drvPhotosOk(v)?" : photos envoyées au fil de l’eau.":" : mets le script à jour (1.2) pour envoyer les photos au fil de l’eau."),"ok"); majDrive(); drvPlanifie(500); return true; }
       catch(e){ ds("Échec : "+(e.message||e),"err"); return false; } };
-    $("dAllege").onchange=e=>{ try{ localStorage.setItem(DRV_ALLEGE_LS,e.target.checked?"1":"0"); }catch(_){} };
+    $("dAllege").onchange=e=>{ try{ localStorage.setItem(DRV_ALLEGE_LS,e.target.checked?"1":"0"); }catch(_){} drvPlanifie(); };
+    $("dAvance").onchange=e=>{ try{ localStorage.setItem(DRV_AVANCE_LS,e.target.checked?"1":"0"); }catch(_){} if(e.target.checked) drvPlanifie(500); };
     $("dLier").onclick=async()=>{ const v=drvLitCode($("dCode").value); if(!v){ ds("Code non reconnu : il commence par « DIACHRONE-DRIVE: ».","err"); return; } await teste(v); };
     if($("dTest")) $("dTest").onclick=()=>teste(drvPrefs());
     if($("dDelier")) $("dDelier").onclick=()=>{ if(!confirm("Délier ce téléphone de Google Drive ?")) return; drvPrefsSet({url:"",cle:"",compte:""}); majDrive(); h.innerHTML=""; h.dataset.p=""; }; }
   function majDrive(){ $("bDrive").classList.toggle("lie",drvPret()); $("bDrive").title=drvPret()?"Google Drive : lié":"Google Drive : non lié"; }
   majDrive();
+  PEL.ecoute(()=>drvPlanifie()); window.addEventListener("online",()=>drvPlanifie(2000));                 // v207 : photos au fil de l'eau
+  document.addEventListener("visibilitychange",()=>{ if(!document.hidden) drvPlanifie(3000); }); drvPlanifie(5000);
   // v189 : contrôle avant de quitter le chantier (photos, eau, positions, essais, photos du site, envoi)
   function finChantier(){ const h=$("panneau"); if(h.dataset.p==="fin" && h.innerHTML){ h.innerHTML=""; h.dataset.p=""; return; } h.dataset.p="fin";
     const C=PEL.C, L=[], X=v=>String(v==null?"":v).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"})[c]);
