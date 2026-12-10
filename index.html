@@ -41,7 +41,7 @@ button:active{transform:translateY(1px)}
 </style>
 </head>
 <body>
-<header><h1>Diachrone Terrain <small>· v207</small></h1><button id="bRes" title="Carte des réseaux (plans des DICT)">🗺</button><button id="bDrive" title="Google Drive">☁</button><span id="gps">GPS…</span></header>
+<header><h1>Diachrone Terrain <small>· v242</small></h1><button id="bRes" title="Carte des réseaux (plans des DICT)">🗺</button><button id="bDrive" title="Google Drive">☁</button><span id="gps">GPS…</span></header>
 <main>
   <div id="panneau"></div>
   <div class="carte-app"><div id="app"></div></div>
@@ -701,15 +701,15 @@ function rfCarteT(r){ const o=RF_OUV===r.id, m=rfEtatT(r);
   const sel=(k,L)=>'<select data-rk="'+k+'">'+rfOpt(L,r[k])+'</select>';
   const slot=(k,lib)=>{ const src=k===2?(r.loin&&r.loin.src):k===3?r.croquis:(r.photos||[])[k];
     return '<div class="pel-slot'+(src?" plein":"")+'">'+(src?(k===2?'<canvas class="rf-loin" data-rfid="'+X(r.id)+'" style="width:100%;cursor:crosshair;border-radius:6px"></canvas>':'<img src="'+src+'" alt="'+lib+'">'):'<div class="pel-lib">'+lib+'</div>')+
-      '<div class="pel-sb"><button data-rfa="cam" data-k="'+k+'">📷'+(src?"":" Prendre")+'</button>'+(src?'<button data-rfa="rmp" data-k="'+k+'" title="Retirer">✕</button>':'<button class="ghost" data-rfa="gal" data-k="'+k+'">Galerie</button>')+'</div>'+
+      '<div class="pel-sb">'+(k===3?'<button data-rfa="dessin" title="Dessiner le croquis au doigt ou au stylet">✏'+(r.croquisTraits?" Reprendre":" Dessiner")+'</button>':'')+'<button data-rfa="cam" data-k="'+k+'">📷'+(src?"":(k===3?"":" Prendre"))+'</button>'+(src?'<button data-rfa="rmp" data-k="'+k+'" title="Retirer">✕</button>':'<button class="ghost" data-rfa="gal" data-k="'+k+'">Galerie</button>')+'</div>'+
       (k===2&&src?'<div class="pel-cap">'+(r.loin.u==null?"Touche la reconnaissance sur la photo":"Repère posé — touche ailleurs pour le déplacer")+'</div>':'')+'</div>'; };
   return '<div class="pel-carte'+(o?" ouvert":"")+'" data-rfid="'+X(r.id)+'"><div class="pel-tete" data-rfa="ouvre"><b>'+X(rfTitreT(r))+'</b>'+
     '<span style="font-size:12px;color:'+(m.length?"var(--pm)":"#15803D")+'">'+(m.length?"à compléter : "+m.join(", "):"complète")+'</span></div>'+
     (o?'<div class="pel-ed">'+
       '<div><div class="pel-h">Photos de la reconnaissance</div><div class="pel-photos">'+slot(0,"Photo 1")+slot(1,"Photo 2")+'</div></div>'+
       '<div><div class="pel-h">Photo lointaine (localisation)</div><div class="pel-photos" style="grid-template-columns:1fr">'+slot(2,"Photo lointaine")+'</div></div>'+
-      '<div><div class="pel-h">Croquis de la reconnaissance (schéma fait à la main)</div><div class="pel-photos" style="grid-template-columns:1fr">'+slot(3,"Photo du croquis")+'</div>'+
-        '<div class="pel-cap" style="margin-top:4px">Diachrone lit les cotes du croquis (onglet Reco). Pour une lecture sûre, écris un mot à côté de chaque cote : « mur 20 », « débord 25 », « semelle 30 », « base 0,90 », « drain », « delta ».</div></div>'+
+      '<div><div class="pel-h">Croquis de la reconnaissance (schéma fait à la main)</div><div class="pel-photos" style="grid-template-columns:1fr">'+slot(3,"Croquis : dessin ou photo")+'</div>'+
+        '<div class="pel-cap" style="margin-top:4px">✏ Dessiner : bloc-notes au doigt ou au stylet. Diachrone fait relire le croquis par l’IA (onglet Reco) et redessine la reco au propre (PowerPoint). Écris un mot à côté de chaque cote : « mur 20 », « débord 25 », « semelle 30 », « base 0,90 », « drain », « delta ».</div></div>'+
       '<div class="pel-g">'+lab("N°",inp("nom"))+lab("Façade",'<select data-rk="facade">'+RF_FAC.map(f=>'<option'+(f===r.facade?" selected":"")+'>'+X(f)+'</option>').join("")+'</select>')+
         lab("Bâtiment",'<input data-rk="batiment" list="rf-bats" value="'+X(r.batiment)+'"><datalist id="rf-bats">'+RF_BAT.map(b=>'<option value="'+X(b)+'">').join("")+'</datalist>')+'</div>'+
       '<div class="pel-g">'+lab("Mur",sel("mur",RF_L.mur))+lab("Épaisseur du mur (cm)",inp("murEp","ex. 20","decimal"))+lab("Fondation",sel("fond",RF_L.fond))+lab("Matériau",sel("mat",RF_L.mat))+'</div>'+
@@ -745,6 +745,69 @@ async function rfCroquisT(file){ let src=null;
     const e=255/Math.max(30,hi-lo); for(let i=0;i<d.length;i+=4){ const y=Math.max(0,Math.min(255,(d[i]-lo)*e)); d[i]=d[i+1]=d[i+2]=y; }
     g.putImageData(im,0,0); const u=cv.toDataURL("image/jpeg",q); if(u.length*0.75<1.9e6) return u; }
   throw new Error("croquis trop lourd"); }
+/* ================= v242 (10/12/2026) — croquis de reco dessiné à la main (bloc-notes) =================
+   Demande (10/12, 11:48) : « un endroit dans l'app où je pourrais dessiner à la main ma reco de fondation (comme sur un outil note) ;
+   ce schéma serait ensuite repris par une API sur Diachrone comme Claude ou Gemini et me redessinerait la reco au propre sous forme de
+   schéma au format PowerPoint ». Même bloc-notes dans Diachrone Terrain (doigt ou stylet) et dans l'onglet Reco de Diachrone (souris,
+   stylet ou écran tactile) : stylo fin / épais, gomme, trois couleurs, annuler, effacer ; quadrillage léger à l'écran seulement.
+   Le stylet seul dessine dès qu'il a servi (la paume posée sur l'écran ne trace pas). Le dessin est gardé en traits (reprise possible)
+   et en image JPEG (champ « croquis » de la fiche, recadrée sur le dessin) : il suit le même chemin que la photo du croquis. */
+function croquisPad(o){ o=o||{}; return new Promise(fin=>{
+  const doc=document, ov=doc.createElement("div"), dpr=Math.max(1,Math.min(3,window.devicePixelRatio||1));
+  ov.style.cssText="position:fixed;inset:0;z-index:100000;background:#ECEBE6;display:flex;flex-direction:column;touch-action:none;user-select:none;-webkit-user-select:none;font-family:system-ui,sans-serif";
+  const bt=(a,t,ti)=>'<button data-cp="'+a+'" title="'+(ti||t)+'" style="flex:0 0 auto;padding:8px 11px;font-size:14px;border:1px solid #bbb;border-radius:8px;background:#fff;color:#222;min-width:40px">'+t+'</button>';
+  ov.innerHTML='<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;padding:8px 8px 6px;background:#fff;border-bottom:1px solid #ccc">'+
+      bt("fin","✏ Fin","Stylo fin")+bt("epais","✏ Épais","Stylo épais")+bt("gomme","⌫ Gomme","Gomme")+
+      '<span style="display:inline-flex;gap:5px;margin:0 4px">'+[["#111111","noir"],["#1A4FB0","bleu"],["#C62828","rouge"]].map(([c,n])=>'<button data-cc="'+c+'" title="'+n+'" style="width:30px;height:30px;border-radius:50%;border:3px solid #fff;outline:1px solid #999;background:'+c+'"></button>').join("")+'</span>'+
+      bt("annule","↶","Annuler le dernier trait")+bt("efface","Effacer","Tout effacer")+
+      '<span style="flex:1 1 10px"></span>'+bt("ferme","Fermer","Fermer sans garder")+
+      '<button data-cp="ok" style="flex:0 0 auto;padding:8px 14px;font-size:14px;font-weight:700;border:0;border-radius:8px;background:#15803D;color:#fff">✓ Terminer</button></div>'+
+    '<div data-cp="aide" style="font-size:12px;color:#555;padding:4px 10px;background:#fff">'+(o.aide||"Dessine la coupe : mur, fondation, TN, couches ; écris chaque cote avec son mot (« mur 20 », « débord 10 », « semelle 30 », « base 0,90 », « drain », « delta »).")+'</div>'+
+    '<div data-cp="zone" style="position:relative;flex:1 1 auto;margin:8px;border-radius:6px;overflow:hidden;box-shadow:0 1px 6px rgba(0,0,0,.25);background-color:#fff;'+
+      'background-image:linear-gradient(#e4ecf4 1px,transparent 1px),linear-gradient(90deg,#e4ecf4 1px,transparent 1px);background-size:28px 28px"><canvas data-cp="cv" style="position:absolute;inset:0;width:100%;height:100%;touch-action:none"></canvas></div>';
+  doc.body.appendChild(ov); const prevOv=doc.body.style.overflow; doc.body.style.overflow="hidden";
+  const q=a=>ov.querySelector('[data-cp="'+a+'"]'), cv=q("cv"), zone=q("zone"), g=cv.getContext("2d");
+  let W=1, H=1, outil="fin", coul="#111111", traits=Array.isArray(o.traits)?JSON.parse(JSON.stringify(o.traits)):[], cur=null, stylet=false;
+  const larg={fin:2.6, epais:5.5, gomme:24};
+  const marque=()=>{ for(const b of ov.querySelectorAll("[data-cp]")) if(["fin","epais","gomme"].includes(b.dataset.cp)) b.style.background=b.dataset.cp===outil?"#DDE8F7":"#fff";
+    for(const b of ov.querySelectorAll("[data-cc]")) b.style.outline=(b.dataset.cc===coul && outil!=="gomme")?"3px solid #333":"1px solid #999"; };
+  const trace=(ctx,t,k)=>{ const P=t.p; if(!P.length) return; ctx.save(); ctx.globalCompositeOperation=t.g?"destination-out":"source-over"; ctx.strokeStyle=t.c; ctx.fillStyle=t.c;
+    ctx.lineWidth=Math.max(0.6,t.w*k); ctx.lineCap="round"; ctx.lineJoin="round";
+    if(P.length===1){ ctx.beginPath(); ctx.arc(P[0][0]*k,P[0][1]*k,ctx.lineWidth/2,0,2*Math.PI); ctx.fill(); ctx.restore(); return; }
+    ctx.beginPath(); ctx.moveTo(P[0][0]*k,P[0][1]*k);
+    for(let i=1;i<P.length-1;i++){ const mx=(P[i][0]+P[i+1][0])/2, my=(P[i][1]+P[i+1][1])/2; ctx.quadraticCurveTo(P[i][0]*k,P[i][1]*k,mx*k,my*k); }
+    const L=P[P.length-1]; ctx.lineTo(L[0]*k,L[1]*k); ctx.stroke(); ctx.restore(); };
+  const redessine=()=>{ g.setTransform(dpr,0,0,dpr,0,0); g.clearRect(0,0,W,H); for(const t of traits) trace(g,t,W); };
+  const taille=()=>{ const r=zone.getBoundingClientRect(); W=Math.max(50,r.width); H=Math.max(50,r.height); cv.width=Math.round(W*dpr); cv.height=Math.round(H*dpr); redessine(); };
+  taille(); const ro=window.ResizeObserver?new ResizeObserver(taille):null; if(ro) ro.observe(zone); else window.addEventListener("resize",taille);
+  const pt=ev=>{ const r=cv.getBoundingClientRect(); return [(ev.clientX-r.left)/W,(ev.clientY-r.top)/W]; };       // unités : largeur de la feuille (proportions gardées)
+  cv.addEventListener("pointerdown",ev=>{ if(ev.pointerType==="pen") stylet=true; if(stylet && ev.pointerType==="touch") return; if(ev.button>0) return;
+    ev.preventDefault(); try{ cv.setPointerCapture(ev.pointerId); }catch(e){}
+    cur={id:ev.pointerId, t:{c:outil==="gomme"?"#000":coul, w:larg[outil]/W, g:outil==="gomme"?1:0, p:[pt(ev)]}}; traits.push(cur.t); trace(g,cur.t,W); });
+  cv.addEventListener("pointermove",ev=>{ if(!cur || ev.pointerId!==cur.id) return; ev.preventDefault();
+    const E=(ev.getCoalescedEvents&&ev.getCoalescedEvents())||[ev]; for(const e of (E.length?E:[ev])){ const p=pt(e), P=cur.t.p, d=P[P.length-1]; if(Math.hypot(p[0]-d[0],p[1]-d[1])*W>=0.8) P.push(p); }
+    redessine(); });
+  const leve=ev=>{ if(!cur || ev.pointerId!==cur.id) return; cur=null; };
+  cv.addEventListener("pointerup",leve); cv.addEventListener("pointercancel",leve);
+  const ferme=r=>{ try{ if(ro) ro.disconnect(); else window.removeEventListener("resize",taille); }catch(e){} doc.body.style.overflow=prevOv; ov.remove(); fin(r); };
+  // image : traits recadrés (marge), 1 600 px de large au plus, fond blanc, JPEG
+  const exporte=()=>{ const enc=traits.filter(t=>!t.g); if(!enc.length) return null; let x0=Infinity,y0=Infinity,x1=-Infinity,y1=-Infinity;
+    for(const t of enc) for(const p of t.p){ if(p[0]<x0)x0=p[0]; if(p[0]>x1)x1=p[0]; if(p[1]<y0)y0=p[1]; if(p[1]>y1)y1=p[1]; }
+    const m=Math.max(0.03,0.05*Math.max(x1-x0,y1-y0)); x0=Math.max(0,x0-m); y0=Math.max(0,y0-m); x1=Math.min(1,x1+m); y1=Math.min(H/W,y1+m);
+    const k=Math.min(1600/(x1-x0), 1600/(y1-y0), 2600), c=doc.createElement("canvas"); c.width=Math.max(200,Math.round((x1-x0)*k)); c.height=Math.max(200,Math.round((y1-y0)*k));
+    const tmp=doc.createElement("canvas"); tmp.width=c.width; tmp.height=c.height; const h=tmp.getContext("2d"); h.translate(-x0*k,-y0*k);
+    for(const t of traits) trace(h,t,k);                                                                          // traits à l'échelle de l'image (épaisseurs proportionnelles)
+    const x=c.getContext("2d"); x.fillStyle="#fff"; x.fillRect(0,0,c.width,c.height); x.drawImage(tmp,0,0); return c.toDataURL("image/jpeg",0.86); };
+  ov.addEventListener("click",ev=>{ const b=ev.target.closest("[data-cp],[data-cc]"); if(!b) return;
+    if(b.dataset.cc){ coul=b.dataset.cc; if(outil==="gomme") outil="fin"; marque(); return; }
+    const a=b.dataset.cp; if(["fin","epais","gomme"].includes(a)){ outil=a; marque(); return; }
+    if(a==="annule"){ traits.pop(); redessine(); return; }
+    if(a==="efface"){ if(traits.length && !confirm("Effacer tout le dessin ?")) return; traits=[]; redessine(); return; }
+    if(a==="ferme"){ if(traits.length && !(o.traits && JSON.stringify(o.traits)===JSON.stringify(traits)) && !confirm("Fermer sans garder le dessin ?")) return; ferme(null); return; }
+    if(a==="ok"){ const j=exporte(); if(!j){ alert("Le dessin est vide."); return; }
+      const T=traits.map(t=>({c:t.c, w:+t.w.toFixed(5), g:t.g, p:t.p.map(p=>[+p[0].toFixed(4),+p[1].toFixed(4)])})); ferme({jpeg:j, traits:T, ratio:H/W}); } });
+  marque(); }); }
+
 function rfTeteT(c,r){ if(!c) return; const t=c.querySelector(".pel-tete b"); if(t) t.textContent=rfTitreT(r);
   const m=rfEtatT(r), s=c.querySelector(".pel-tete span"); if(s){ s.textContent=m.length?"à compléter : "+m.join(", "):"complète"; s.style.color=m.length?"var(--pm)":"#15803D"; } }
 function rfLiaisons(){ const z=H&&H.querySelector(".rf-zone"); if(!z || z._rf) return; z._rf=true;
@@ -758,11 +821,14 @@ function rfLiaisons(){ const z=H&&H.querySelector(".rf-zone"); if(!z || z._rf) r
     if(a==="ouvre"){ RF_OUV=RF_OUV===r.id?null:r.id; rfRenduT(); return; }
     if(a==="sup"){ if(!confirm("Supprimer "+r.nom+" ?")) return; C.rf=C.rf.filter(q=>q!==r); sauve(); rfRenduT(); return; }
     if(a==="cam"||a==="gal"){ ev.preventDefault(); const k=+b.dataset.k; const fs=await choisitFichier(a==="cam",false); if(!fs.length) return;
-      etat(r.nom+" : photo en préparation…"); try{ const u=await (k===3?rfCroquisT(fs[0]):rfJpegT(fs[0])); if(k===2) r.loin={src:u,u:null,v:null}; else if(k===3) r.croquis=u; else { r.photos=r.photos||[]; r.photos[k]=u; }
+      etat(r.nom+" : photo en préparation…"); try{ const u=await (k===3?rfCroquisT(fs[0]):rfJpegT(fs[0])); if(k===2) r.loin={src:u,u:null,v:null}; else if(k===3){ r.croquis=u; r.croquisTraits=null; } else { r.photos=r.photos||[]; r.photos[k]=u; }
         sauve(); rfRenduT(); etat(r.nom+" : "+(k===2?"photo lointaine enregistrée — touche la reconnaissance sur la photo":k===3?"croquis enregistré — Diachrone le lira (onglet Reco)":"photo "+(k+1)+" enregistrée")+".","ok");
         if(a==="cam" && window.TEL) try{ window.TEL.copie(fs[0],r.nom+(k===2?"-localisation":k===3?"-croquis":"-photo"+(k+1)),Date.now()); }catch(_){} }
       catch(e){ etat(r.nom+" : "+(e.message||e),"err"); } return; }
-    if(a==="rmp"){ const k=+b.dataset.k; if(k===2) r.loin=null; else if(k===3) r.croquis=null; else if(r.photos) r.photos[k]=null; sauve(); rfRenduT(); return; } });
+    if(a==="rmp"){ const k=+b.dataset.k; if(k===2) r.loin=null; else if(k===3){ r.croquis=null; r.croquisTraits=null; } else if(r.photos) r.photos[k]=null; sauve(); rfRenduT(); return; }
+    if(a==="dessin"){ ev.preventDefault(); if(r.croquis && !r.croquisTraits && !confirm("Le croquis est une photo : le remplacer par un dessin ?")) return;
+      const R=await croquisPad({traits:r.croquisTraits||null}); if(!R) return; r.croquis=R.jpeg; r.croquisTraits=R.traits; sauve(); rfRenduT();
+      etat(r.nom+" : croquis dessiné enregistré — Diachrone le fera lire par l’IA et le redessinera au propre (onglet Reco).","ok"); return; } });
   const maj=ev=>{ const el=ev.target; if(!el.dataset || !el.dataset.rk) return; const c=el.closest("[data-rfid]"), r=c?(C.rf||[]).find(q=>q.id===c.dataset.rfid):null; if(!r) return;
     r[el.dataset.rk]=el.type==="checkbox"?el.checked:el.value; sauve(true); rfTeteT(c,r); };
   z.addEventListener("input",maj); z.addEventListener("change",maj); }
