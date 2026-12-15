@@ -41,7 +41,7 @@ button:active{transform:translateY(1px)}
 </style>
 </head>
 <body>
-<header><h1>Diachrone Terrain <small>· v268</small></h1><button id="bRes" title="Carte des réseaux (plans des DICT)">🗺</button><button id="bDrive" title="Google Drive">☁</button><span id="gps">GPS…</span></header>
+<header><h1>Diachrone Terrain <small>· v269</small></h1><button id="bRes" title="Carte des réseaux (plans des DICT)">🗺</button><button id="bDrive" title="Google Drive">☁</button><span id="gps">GPS…</span></header>
 <main>
   <div id="panneau"></div>
   <div class="carte-app"><div id="app"></div></div>
@@ -1226,7 +1226,7 @@ document.addEventListener("visibilitychange",()=>{ if(!document.hidden && TEL.di
    - Photos du site : viseur dans la page (la page reste au premier plan : le cap de la boussole et la position GPS sont
      relevés à l'instant du déclenchement ; l'appareil photo du téléphone, lui, n'enregistre pas la direction). Chaque photo
      part avec les pelles ; dans Diachrone elle arrive dans l'onglet ZIG et les numéros des repères se posent d'office.
-   - Position des sondages : relevé de 15 s par sondage (moyenne pondérée des mesures GPS, précision et dispersion affichées),
+   - Position des sondages : relevé de 15 s par sondage, 4 s pour un pénétromètre depuis v269 (moyenne pondérée des mesures GPS, précision et dispersion affichées),
      nommé PD1, PS1, RF1… ; repris dans Diachrone comme un relevé GPS (même nom = position remplacée). */
 (function(){ "use strict";
 const $=id=>document.getElementById(id), X=s=>String(s??"").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
@@ -1235,7 +1235,9 @@ const DECL=3;                                   // nord géographique ≈ nord m
 const CHAMP=64;                                 // champ du grand côté de l'image (objectif principal, ≈ 26 mm), en degrés
 const ROSE=["Nord","Nord-Est","Est","Sud-Est","Sud","Sud-Ouest","Ouest","Nord-Ouest"], rose=c=>ROSE[Math.round(c/45)%8];
 const TYPES=[["PD","pénétromètre dynamique"],["PS","pénétromètre statique"],["PM","pelle"],["RF","reconnaissance de fondation"],["T","tarière"],["SC","carottage"],["SP","pressiomètre"],["F","forage"],["PZ","piézomètre"]];
-const DUREE=15000;
+const DUREE=15000;                              // relevé d'un sondage : 15 s de mesures GPS
+const DUREE_PD=4000;                            // v269 (15/12/2026) : pénétromètre (PD, PS) relevé en 4 s — un peu moins précis, bien plus rapide
+const dureeDe=nom=>/^P[DS](?![A-Z])/.test(String(nom||"").trim().toUpperCase())?DUREE_PD:DUREE;
 
 /* ---------- boussole : direction de visée de l'appareil photo arrière ---------- */
 const CAP={ on:false, L:[], yUp:1, xUp:0, src:"",
@@ -1332,7 +1334,7 @@ async function secours(){ const cap=CAP.val();
   catch(e){ st("Photo non lue : "+(e.message||e),"err"); }
   rendu(); }
 
-/* ---------- position d'un sondage : 15 s de mesures GPS ---------- */
+/* ---------- position d'un sondage : 15 s de mesures GPS (4 s pour un pénétromètre ; sans aucune mesure au bout de 4 s, attente de la première, 15 s au plus) ---------- */
 let R=null;
 function moyenne(L){ if(!L.length) return null; const best=Math.min(...L.map(g=>g.acc)); let K=L.filter(g=>g.acc<=Math.max(2*best,best+5));
   const moy=A=>{ let sw=0,la=0,lo=0; for(const g of A){ const w=1/Math.max(1,g.acc*g.acc); sw+=w; la+=g.lat*w; lo+=g.lon*w; } return {lat:la/sw, lon:lo/sw}; };
@@ -1343,13 +1345,13 @@ function moyenne(L){ if(!L.length) return null; const best=Math.min(...L.map(g=>
 function releve(nom, remplace){ if(R) return; nom=String(nom||"").trim().toUpperCase(); if(!nom){ st("Donne un nom au sondage (PD1, RF1…).","err"); return; }
   if(!PEL.GPS.dispo()){ st("GPS indisponible sur ce téléphone (page à ouvrir en https, localisation autorisée).","err"); return; }
   PEL.GPS.demarre(); const L=[], f=g=>{ if(g) L.push(g); }; PEL.GPS.abonnes.add(f); if(PEL.GPS.der && Date.now()-PEL.GPS.der.t<3000) L.push(PEL.GPS.der);
-  const t0=Date.now(); R={nom, tic:setInterval(()=>{ const r=Math.max(0,Math.ceil((DUREE-(Date.now()-t0))/1000)), m=moyenne(L);
-      const e=$("tzRel"); if(e) e.textContent="Relevé de "+nom+" : "+r+" s — "+L.length+" mesure"+(L.length>1?"s":"")+(m?", ±"+m.acc+" m":"")+". Ne bouge pas.";
-      if(Date.now()-t0>=DUREE){ clearInterval(R.tic); PEL.GPS.abonnes.delete(f); R=null; const m2=moyenne(L);
+  const t0=Date.now(), dur=dureeDe(nom); R={nom, tic:setInterval(()=>{ const t=Date.now()-t0, att=t>=dur && !L.length, r=Math.max(0,Math.ceil(((att?DUREE:dur)-t)/1000)), m=moyenne(L);
+      const e=$("tzRel"); if(e) e.textContent=att?"Relevé de "+nom+" : en attente du GPS ("+r+" s au plus). Ne bouge pas.":"Relevé de "+nom+" : "+r+" s — "+L.length+" mesure"+(L.length>1?"s":"")+(m?", ±"+m.acc+" m":"")+". Ne bouge pas.";
+      if((t>=dur && L.length) || t>=DUREE){ clearInterval(R.tic); PEL.GPS.abonnes.delete(f); R=null; const m2=moyenne(L);
         if(!m2){ st(nom+" : aucune position reçue en 15 s (ciel dégagé ? localisation activée ?).","err"); rendu(); return; }
         const p={id:PEL.uid(), nom, lat:m2.lat, lon:m2.lon, acc:m2.acc, n:m2.n, disp:m2.disp, t:Date.now()};
         const i=pts().findIndex(q=>String(q.nom).toUpperCase()===nom); if(i>=0) pts()[i]=p; else pts().push(p);
-        PEL.sauve(); st(nom+" relevé : ±"+m2.acc+" m ("+m2.n+" mesures, dispersion "+String(m2.disp).replace(".",",")+" m)."+(m2.acc>10?" Précision moyenne : recommence à l'écart des bâtiments et de la machine si possible.":""), m2.acc<=10?"ok":""); rendu(); } },500)};
+        PEL.sauve(); st(nom+" relevé : ±"+m2.acc+" m ("+m2.n+" mesures, dispersion "+String(m2.disp).replace(".",",")+" m)."+(m2.acc>10?" Précision moyenne : recommence à l'écart des bâtiments et de la machine si possible.":""), m2.acc<=10?"ok":""); rendu(); } },250)};
   rendu(); }
 
 /* ---------- affichage ---------- */
@@ -1365,7 +1367,7 @@ function rendu(){ const h=$("plus"); if(!h || !PEL.C) return;
     '<div class="aide" id="tzTelDos" style="margin:4px 0 0 28px;line-height:1.6"></div>'+
     '</div>'+
     '<div class="carte-app"><div class="tzTitre"><b>Position des sondages</b></div>'+
-    '<div class="aide" style="margin:4px 0 8px">Pose le téléphone sur le sondage, écran vers le ciel, puis « Relever » : 15 s de mesures, moyenne retenue. Les pelles sont déjà placées par leurs photos ; un relevé au même nom (PM1) remplace leur position.</div>'+
+    '<div class="aide" style="margin:4px 0 8px">Pose le téléphone sur le sondage, écran vers le ciel, puis « Relever » : 4 s de mesures pour un pénétromètre (PD, PS), 15 s pour les autres sondages, moyenne retenue. Les pelles sont déjà placées par leurs photos ; un relevé au même nom (PM1) remplace leur position.</div>'+
     '<div class="tzLigne"><select id="tzType">'+TYPES.map(t=>'<option value="'+t[0]+'"'+(t[0]===typeSel?' selected':'')+'>'+t[0]+' — '+X(t[1])+'</option>').join("")+'</select>'+
       '<input id="tzNom" value="'+X(nomDef)+'" autocapitalize="characters" autocorrect="off" spellcheck="false"><button id="tzRelever"'+(R?' disabled':'')+'>📍 Relever</button></div>'+
     (R?'<div id="tzRel" class="status">Relevé de '+X(R.nom)+'…</div>':'')+
