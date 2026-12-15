@@ -41,7 +41,7 @@ button:active{transform:translateY(1px)}
 </style>
 </head>
 <body>
-<header><h1>Diachrone Terrain <small>· v267</small></h1><button id="bRes" title="Carte des réseaux (plans des DICT)">🗺</button><button id="bDrive" title="Google Drive">☁</button><span id="gps">GPS…</span></header>
+<header><h1>Diachrone Terrain <small>· v268</small></h1><button id="bRes" title="Carte des réseaux (plans des DICT)">🗺</button><button id="bDrive" title="Google Drive">☁</button><span id="gps">GPS…</span></header>
 <main>
   <div id="panneau"></div>
   <div class="carte-app"><div id="app"></div></div>
@@ -1573,6 +1573,76 @@ const RES=(()=>{ "use strict";
   return {ouvre, E, valide, montre, merc, range}; })();
 
 document.getElementById("bRes").onclick=()=>{ RES.ouvre().catch(e=>alert("Carte des réseaux : "+(e.message||e))); };
+</script>
+<script>
+/* ===== Diachrone Terrain v268 (15/12/2026) — n° d'affaire contrôlé (demande du 15/12, 16 h 37 : « Contrôler le n° d'affaire »).
+   Des chantiers portaient « 2036-933 » ou « 2026-Íb1282 » : avec un n° faux, le chantier part sur Google Drive sous un autre n°
+   et Diachrone ne le retrouve pas au bureau.
+   - case « N° de dossier » : forme 2026-1282 (suffixe -1 ou lettre admis) et année plausible (2000 à l'an prochain) ;
+     sinon avertissement sous la case, avec le n° probable à toucher pour corriger ;
+   - « Envoyer au bureau » : n° douteux → le n° à utiliser est demandé (n° probable proposé) avant tout envoi ;
+   - Google Drive : un n° à l'année impossible n'est plus utilisé (dossier « _sans numéro », que Diachrone retrouve par la commune) ;
+   - liste « Chantiers » : « ⚠ n° à vérifier » après les n° douteux. */
+(function(){ "use strict";
+const $=id=>document.getElementById(id), X=s=>String(s??"").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
+const AN=()=>new Date().getFullYear(), RE=/^\d{4}-\d{2,4}(-[0-9a-z]{1,3})?$/i;
+const norm=n=>String(n||"").trim().replace(/[‐-―−]/g,"-").replace(/\s*-\s*/g,"-");
+function anOk(n){ const m=/^(\d{4})-/.exec(norm(n)); if(!m) return false; const y=+m[1]; return y>=2000 && y<=AN()+1; }
+const bon=n=>{ n=norm(n); return RE.test(n) && anOk(n); };
+function motif(n){ n=norm(n); if(!n) return ""; if(!RE.test(n)) return "forme attendue : 2026-1282"; if(!anOk(n)) return "l’année "+n.slice(0,4)+" n’est pas possible"; return ""; }
+// n° probables : année corrigée d'un chiffre (ou deux chiffres inversés) ; n° tiré des chiffres saisis (« 2026-Íb1282 » → 2026-1282)
+function suggere(n){ const t=norm(n); let m=/^(\d{4})-(\d{2,4})((?:-[0-9a-z]{1,3})?)$/i.exec(t);
+  if(!m){ const d=t.replace(/\D/g,""), k=/^(\d{4})(\d{2,4})$/.exec(d); if(k) m=[null,k[1],k[2],""]; }
+  if(!m) return [];
+  const y=m[1], reste="-"+m[2]+(m[3]||""), a=AN(), ok=x=>x>=2000 && x<=a+1, Y=new Set();
+  if(ok(+y)) Y.add(+y);
+  else { for(let i=0;i<4;i++) for(let c=0;c<=9;c++){ const z=y.slice(0,i)+c+y.slice(i+1); if(z!==y && ok(+z)) Y.add(+z); }
+    for(let i=0;i<3;i++){ const z=y.slice(0,i)+y[i+1]+y[i]+y.slice(i+2); if(z!==y && ok(+z)) Y.add(+z); } }
+  return [...Y].map(v=>String(v)+reste).filter(x=>RE.test(x) && x!==t)
+    .sort((p,q)=>Math.abs(+p.slice(0,4)-a)-Math.abs(+q.slice(0,4)-a) || (+q.slice(0,4))-(+p.slice(0,4))).slice(0,3); }
+window.AFF268={norm, bon, motif, suggere};
+
+// Google Drive : jamais un n° à l'année impossible
+if(typeof drvAffaire==="function" && !drvAffaire._v268){ const o=drvAffaire;
+  drvAffaire=function(C){ const n=o.apply(this,arguments); return n && anOk(n) ? n : ""; };
+  drvAffaire._v268=true; }
+
+// avertissement sous la case « N° de dossier »
+const champ=()=>document.querySelector('input[data-ch="dossier"]');
+function ecrit(inp,v){ inp.value=v; inp.dispatchEvent(new Event("input",{bubbles:true})); }
+function marque(){ const inp=champ(); if(!inp) return; const lab=inp.closest("label")||inp.parentNode; if(!lab || !lab.parentNode) return;
+  let w=lab.parentNode.querySelector(".aff268"); const v=inp.value, m=motif(v);
+  if(!m){ if(w) w.remove(); inp.style.borderColor=""; inp.removeAttribute("aria-invalid"); return; }
+  inp.style.borderColor="#C62828"; inp.setAttribute("aria-invalid","true");
+  const S=suggere(v), h='⚠ N° d’affaire « '+X(norm(v))+' » à vérifier : '+X(m)+(S.length?' — <span style="white-space:nowrap">corriger en '+S.map(s=>'<button type="button" class="ghost" data-aff268="'+X(s)+'" style="padding:3px 10px;margin:2px 4px 0 0;min-height:32px">'+X(s)+'</button>').join("")+'</span>':'');
+  if(!w){ w=document.createElement("div"); w.className="aff268"; w.style.cssText="grid-column:1/-1;font-size:13px;line-height:1.5;color:#C62828;margin:-4px 0 4px"; lab.insertAdjacentElement("afterend",w); }
+  if(w.innerHTML!==h) w.innerHTML=h; }
+document.addEventListener("input",ev=>{ const t=ev.target; if(t && t.matches && t.matches('input[data-ch="dossier"]') && !motif(t.value)) marque(); });
+document.addEventListener("change",ev=>{ const t=ev.target; if(!(t && t.matches && t.matches('input[data-ch="dossier"]'))) return;
+  const n=norm(t.value); if(n!==t.value && bon(n)) ecrit(t,n); marque(); });
+document.addEventListener("click",ev=>{ const b=ev.target && ev.target.closest && ev.target.closest("button[data-aff268]"); if(!b) return;
+  ev.preventDefault(); const inp=champ(); if(inp){ ecrit(inp,b.dataset.aff268); marque(); try{ PEL.etat("N° d’affaire corrigé : "+b.dataset.aff268+".","ok"); }catch(e){} } });
+
+// « Envoyer au bureau » : n° douteux → n° à utiliser demandé avant l'envoi
+document.addEventListener("click",ev=>{ const b=ev.target && ev.target.closest && ev.target.closest("#bEnvoi"); if(!b || b.disabled) return;
+  let C=null; try{ C=PEL.C; }catch(e){} if(!C) return;
+  const v=String(C.dossier||"").trim(); if(!v) return;
+  if(bon(v)){ const n=norm(v); if(n!==v){ C.dossier=n; try{ PEL.sauve(); }catch(e){} const inp=champ(); if(inp) inp.value=n; } return; }
+  const S=suggere(v), r=window.prompt("N° d’affaire « "+v+" » à vérifier : "+motif(v)+".\nN° à utiliser pour cet envoi (laisser vide : envoi sans n°, Diachrone retrouve le chantier par la commune) :", S[0]||"");
+  if(r===null){ ev.stopImmediatePropagation(); ev.preventDefault(); const inp=champ(); if(inp){ marque(); inp.focus(); } try{ PEL.etat("Envoi annulé : corrige le n° d’affaire.","err"); }catch(e){} return; }
+  const n=norm(r);
+  if(n && !bon(n)){ ev.stopImmediatePropagation(); ev.preventDefault(); try{ PEL.etat("« "+n+" » : "+motif(n)+" — envoi annulé, corrige le n° d’affaire.","err"); }catch(e){} marque(); return; }
+  C.dossier=n; try{ PEL.sauve(); }catch(e){} const inp=champ(); if(inp) inp.value=n; marque(); },true);
+
+// liste « Chantiers » : n° douteux signalés
+function liste(){ const h=$("panneau"); if(!h || h.dataset.p!=="ch") return;
+  for(const s of h.querySelectorAll(".ch > span")){ if(s.dataset.aff268) continue; const m=/^\S+ — (.+?) — /.exec(s.textContent||""); s.dataset.aff268="1";
+    if(!m || m[1]==="sans n°" || !motif(m[1])) continue;
+    const w=document.createElement("b"); w.textContent=" ⚠ n° à vérifier"; w.style.color="#C62828"; s.appendChild(w); } }
+let prevu=0; new MutationObserver(()=>{ if(prevu) return; prevu=requestAnimationFrame(()=>{ prevu=0; try{ marque(); liste(); }catch(e){} }); })
+  .observe(document.body,{childList:true,subtree:true});
+setTimeout(()=>{ try{ marque(); }catch(e){} },800);
+})();
 </script>
 </body>
 </html>
