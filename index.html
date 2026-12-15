@@ -41,7 +41,7 @@ button:active{transform:translateY(1px)}
 </style>
 </head>
 <body>
-<header><h1>Diachrone Terrain <small>· v242</small></h1><button id="bRes" title="Carte des réseaux (plans des DICT)">🗺</button><button id="bDrive" title="Google Drive">☁</button><span id="gps">GPS…</span></header>
+<header><h1>Diachrone Terrain <small>· v267</small></h1><button id="bRes" title="Carte des réseaux (plans des DICT)">🗺</button><button id="bDrive" title="Google Drive">☁</button><span id="gps">GPS…</span></header>
 <main>
   <div id="panneau"></div>
   <div class="carte-app"><div id="app"></div></div>
@@ -871,7 +871,7 @@ async function photoDepuis(p,k,capture){
   try{ const ph=await ajoutePhoto(p,k,fs[0],{capture, sansGps:!OPT.mobile, suite:true});          // v178 : affichée tout de suite
     if(C.date!==d0){ const di=H.querySelector('[data-ch="date"]'); if(di) di.value=C.date; }
     const copie=(capture && window.TEL)?window.TEL.copie(fs[0],p.num+"-photo"+(k+1),ph.t):"";        // v170 : copie dans le téléphone
-    let vu=0; const dit=()=>{ etat(p.num+" — photo "+(k+1)+" enregistrée"+(copie?" (copie dans le téléphone : Téléchargements › "+copie+")":"")+(ph.lat!=null?" ; position "+(ph.src==="photo"?"de la photo":"GPS du téléphone")+(ph.acc?" (±"+ph.acc+" m)":""):ph.gpsAttente?" ; position GPS en cours…":ph.gpsImprecis?" ; GPS trop imprécis (±"+ph.gpsImprecis+" m) : place la pelle sur la carte":" ; pas de position (photo sans GPS)")+".",ph.lat!=null?"ok":""); vu=ETATS; };
+    let vu=0; const dit=()=>{ etat(p.num+" — photo "+(k+1)+" enregistrée"+(copie?" (copie dans le téléphone : "+(window.TEL?window.TEL.ou():"Téléchargements")+" › "+copie+")":"")+(ph.lat!=null?" ; position "+(ph.src==="photo"?"de la photo":"GPS du téléphone")+(ph.acc?" (±"+ph.acc+" m)":""):ph.gpsAttente?" ; position GPS en cours…":ph.gpsImprecis?" ; GPS trop imprécis (±"+ph.gpsImprecis+" m) : place la pelle sur la carte":" ; pas de position (photo sans GPS)")+".",ph.lat!=null?"ok":""); vu=ETATS; };
     dit(); const suite=SUITES.get(ph);
     if(suite) suite.then(()=>{ if(!photoEnPlace(chId,p.id,k,ph.id)) return; majApresSuite(p,k); if(vu===ETATS) dit(); }).catch(()=>{});          // le message n'est repris que si rien d'autre n'a été affiché depuis
   }catch(e){ etat("Photo non lue : "+(e.message||e),"err"); }
@@ -1157,18 +1157,67 @@ function drvRelache(w){ try{ if(w) w.release(); }catch(e){} }
    téléphone, c'est indispensable » : chaque photo prise (viseur des photos du site, appareil photo des pelles) est aussi écrite dans le
    dossier « Téléchargements » du téléphone, sous un nom parlant (« 2026-1300_PM1-photo1_20261203-143210.jpg »). Une photo choisie dans la
    Galerie n'est pas recopiée (elle y est déjà). Réglage coché d'office dans la carte « Photos du site ». ===== */
-const TEL={ CLE:"diachrone.terrain.copieTel", n:0,
+/* ===== Diachrone Terrain v267 (15/12/2026) — « pour les photos, quand tu les télécharges à côté, je veux que tu les mettes dans le même
+   dossier sur le tel que quand je prenais les photos et avec le même nom » :
+   - nom de l'appareil photo : AAAAMMJJ_HHMMSS.jpg, heure de la prise (« 20261215_112103.jpg ») ; même seconde : « …(1).jpg », « …(2).jpg » ;
+   - dossier : celui de l'appareil photo (Stockage interne › DCIM › Camera), choisi une fois dans la carte « Photos du site » et gardé
+     dans le téléphone ; la photo y est écrite directement (accès aux fichiers de Chrome), donc rangée avec les autres dans la Galerie ;
+   - si Chrome redemande l'accès au dossier : bouton « Autoriser » dans la même carte ; en attendant, et sans dossier choisi, la copie
+     part comme avant dans « Téléchargements », mais au nom de l'appareil photo. ===== */
+const TEL={ CLE:"diachrone.terrain.copieTel", n:0, dir:null, perm:"", pris:new Set(), dernier:null, _db:null,
   actif(){ try{ return localStorage.getItem(this.CLE)!=="0"; }catch(e){ return true; } },
   regle(v){ try{ localStorage.setItem(this.CLE,v?"1":"0"); }catch(e){} },
   ext(f){ const m=/\.(jpe?g|png|heic|heif|webp)$/i.exec((f&&f.name)||""); if(m) return m[1].toLowerCase().replace("jpeg","jpg");
     const t=(f&&f.type)||""; return /png/.test(t)?"png":/hei[cf]/.test(t)?"heic":/webp/.test(t)?"webp":"jpg"; },
-  nom(prefixe,t,ext){ const d=new Date(t||Date.now()), z=n=>String(n).padStart(2,"0"), dos=String((PEL.C&&PEL.C.dossier)||"").replace(/[^\w-]+/g,"");
-    return (dos?dos+"_":"")+String(prefixe).replace(/[^\w-]+/g,"")+"_"+d.getFullYear()+z(d.getMonth()+1)+z(d.getDate())+"-"+z(d.getHours())+z(d.getMinutes())+z(d.getSeconds())+"."+(ext||"jpg"); },
+  possible(){ return typeof window.showDirectoryPicker==="function"; },
+  ok(){ return !!(this.dir && this.perm==="granted"); },
+  ou(){ return this.ok()?(this.dir.name||"Camera"):"Téléchargements"; },
+  nom(prefixe,t,ext){ const d=new Date(t||Date.now()), z=n=>String(n).padStart(2,"0"), e="."+(ext||"jpg");
+    const base=d.getFullYear()+z(d.getMonth()+1)+z(d.getDate())+"_"+z(d.getHours())+z(d.getMinutes())+z(d.getSeconds());
+    let n=base+e, k=0; while(this.pris.has(n)) n=base+"("+(++k)+")"+e; this.pris.add(n); return n; },
+  db(){ return this._db||(this._db=new Promise((res,rej)=>{ const r=indexedDB.open("diachrone-tel",1);
+    r.onupgradeneeded=()=>{ if(!r.result.objectStoreNames.contains("kv")) r.result.createObjectStore("kv"); }; r.onsuccess=()=>res(r.result); r.onerror=()=>rej(r.error); })); },
+  async garde(h){ const d=await this.db(); await new Promise((res,rej)=>{ const t=d.transaction("kv","readwrite"), o=t.objectStore("kv");
+    if(h) o.put(h,"dossier"); else o.delete("dossier"); t.oncomplete=()=>res(); t.onerror=()=>rej(t.error); }); },
+  async perms(){ try{ this.perm=this.dir?await this.dir.queryPermission({mode:"readwrite"}):""; }catch(e){ this.perm="prompt"; } this.rendu(); return this.perm; },
+  async charge(){ try{ const d=await this.db(); this.dir=await new Promise((res,rej)=>{ const r=d.transaction("kv").objectStore("kv").get("dossier"); r.onsuccess=()=>res(r.result||null); r.onerror=()=>rej(r.error); }); }
+    catch(e){ this.dir=null; } return this.perms(); },
+  etat(m,c){ try{ if(window.PEL && PEL.etat) PEL.etat(m,c); }catch(e){} },
+  async choisit(){ if(!this.possible()){ this.etat("Ce navigateur ne permet pas de choisir un dossier : les copies vont dans « Téléchargements ».","err"); return false; }
+    try{ const h=await window.showDirectoryPicker({id:"photos-terrain", mode:"readwrite", startIn:"pictures"});
+      this.dir=h; let p=""; try{ p=await h.queryPermission({mode:"readwrite"}); if(p!=="granted") p=await h.requestPermission({mode:"readwrite"}); }catch(e){ p="granted"; }
+      this.perm=p; try{ await this.garde(h); }catch(e){}
+      this.rendu(); this.etat(p==="granted"?"Photos prises : copie dans « "+(h.name||"Camera")+" », au nom de l’appareil photo (AAAAMMJJ_HHMMSS.jpg).":"Dossier « "+(h.name||"?")+" » retenu, mais accès refusé : copies dans « Téléchargements ».",p==="granted"?"ok":"err"); return p==="granted"; }
+    catch(e){ if(e && e.name==="AbortError") return false; this.etat("Dossier non retenu : "+(e.message||e),"err"); return false; } },
+  async autorise(){ if(!this.dir) return this.choisit();
+    try{ this.perm=await this.dir.requestPermission({mode:"readwrite"}); }catch(e){ this.perm="denied"; }
+    this.rendu(); if(this.ok()) this.etat("Accès au dossier « "+(this.dir.name||"Camera")+" » rétabli.","ok"); return this.ok(); },
+  telecharge(blob,nom){ const u=URL.createObjectURL(blob), a=document.createElement("a"); a.href=u; a.download=nom; a.rel="noopener"; a.style.display="none";
+    document.body.appendChild(a); a.click(); setTimeout(()=>{ a.remove(); URL.revokeObjectURL(u); },120000); },
+  async ecrit(blob,nom){ const d=this.dir, m=/^(.*?)(\.[a-z0-9]+)$/i.exec(nom)||[null,nom,""], base=m[1].replace(/\(\d+\)$/,"");
+    let n=nom;
+    for(let k=1;k<100;k++){ let pris=true; try{ await d.getFileHandle(n); }catch(e){ if(e && (e.name==="NotFoundError"||e.name==="TypeMismatchError")) pris=false; else throw e; }
+      if(!pris) break; n=base+"("+k+")"+m[2]; }
+    const fh=await d.getFileHandle(n,{create:true}), w=await fh.createWritable(); await w.write(blob); await w.close(); this.dernier={nom:n, ou:d.name}; return n; },
   copie(blob,prefixe,t){ if(!this.actif() || !blob) return "";
-    try{ const nom=this.nom(prefixe,t,this.ext(blob)), u=URL.createObjectURL(blob), a=document.createElement("a"); a.href=u; a.download=nom; a.rel="noopener"; a.style.display="none";
-      document.body.appendChild(a); a.click(); setTimeout(()=>{ a.remove(); URL.revokeObjectURL(u); },120000); this.n++; return nom; }
-    catch(e){ return ""; } } };
+    const nom=this.nom(prefixe,t,this.ext(blob)); this.n++;
+    if(this.ok()){
+      this.ecrit(blob,nom).catch(e=>{ if(e && e.name==="NotAllowedError") this.perm="prompt";
+        try{ this.telecharge(blob,nom); }catch(_){}
+        this.etat("Copie dans « "+((this.dir&&this.dir.name)||"Camera")+" » impossible ("+(e.message||e)+") : photo enregistrée dans Téléchargements › "+nom+(this.perm==="prompt"?" — touche « Autoriser » dans « Photos du site »":"")+".","err"); this.rendu(); });
+      return nom; }
+    try{ this.telecharge(blob,nom); return nom; }catch(e){ return ""; } },
+  rendu(){ const el=document.getElementById("tzTelDos"); if(!el) return;
+    const X=v=>String(v??"").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;"), nd=this.dir?X(this.dir.name||"Camera"):"";
+    el.innerHTML=!this.possible()?'Dossier des copies : « Téléchargements » <span class="aide">(ce navigateur ne permet pas de choisir le dossier de l’appareil photo).</span>':
+      !this.dir?'Dossier des copies : « Téléchargements ». <button type="button" class="ghost" id="tzDosCh">📁 Choisir le dossier de l’appareil photo</button><span class="aide"> Stockage interne › DCIM › Camera, puis « Utiliser ce dossier » et « Autoriser ».</span>':
+      this.ok()?'Dossier des copies : 📁 « '+nd+' » ✓ <button type="button" class="ghost" id="tzDosCh">Changer</button>':
+      'Dossier des copies : 📁 « '+nd+' » — <button type="button" id="tzDosOk">Autoriser</button> <button type="button" class="ghost" id="tzDosCh">Changer</button><span class="aide"> Chrome redemande l’accès au dossier ; en attendant, copies dans « Téléchargements ».</span>';
+    const b1=document.getElementById("tzDosCh"); if(b1) b1.onclick=()=>this.choisit();
+    const b2=document.getElementById("tzDosOk"); if(b2) b2.onclick=()=>this.autorise(); } };
 window.TEL=TEL;
+TEL.charge();
+document.addEventListener("visibilitychange",()=>{ if(!document.hidden && TEL.dir) TEL.perms(); });
 /* ===== Diachrone Terrain v167 (03/12/2026) — photo de couverture du rapport : ★ sur une photo du site, ou « ★ Couverture » dans le viseur
    avant de déclencher. Une seule photo ; marque « couverture » transmise à Diachrone avec les photos (page de garde du rapport Word). =====
    ===== Diachrone Terrain v162 (02/12/2026) — photos du site (ZIG) avec GPS + boussole, position des sondages =====
@@ -1271,7 +1320,7 @@ async function declenche(){ if(!V || V.occupe) return; V.occupe=true;
     V.h.classList.add("tzFlash"); setTimeout(()=>V&&V.h.classList.remove("tzFlash"),160);
     const z=await enregistre(tourne(c,q),cap,"boussole"); const couv=!!V.couv;
     if(couv){ couverture(z,true); V.couv=false; const b=$("tzCouv"); if(b){ b.classList.remove("on"); b.setAttribute("aria-pressed","false"); b.textContent="★ Couverture"; } }
-    st((couv?"Photo de couverture du rapport enregistrée":"Photo du site enregistrée")+(z.cap!=null?" — regard vers le "+rose(z.cap)+" ("+Math.round(z.cap)+"°)":" — sans direction (boussole indisponible)")+(z.lat!=null?", position ±"+z.acc+" m":", sans position GPS")+"."+(z.copie?" Copie dans le téléphone : Téléchargements › "+z.copie+".":""), z.cap!=null?"ok":""); }
+    st((couv?"Photo de couverture du rapport enregistrée":"Photo du site enregistrée")+(z.cap!=null?" — regard vers le "+rose(z.cap)+" ("+Math.round(z.cap)+"°)":" — sans direction (boussole indisponible)")+(z.lat!=null?", position ±"+z.acc+" m":", sans position GPS")+"."+(z.copie?" Copie dans le téléphone : "+(window.TEL?window.TEL.ou():"Téléchargements")+" › "+z.copie+".":""), z.cap!=null?"ok":""); }
   catch(e){ st("Photo non prise : "+(e.message||e),"err"); }
   finally{ if(V) V.occupe=false; } }
 // sans accès à la caméra dans la page : appareil photo du téléphone, cap relevé au moment de l'appui (viser avant d'appuyer)
@@ -1312,7 +1361,8 @@ function rendu(){ const h=$("plus"); if(!h || !PEL.C) return;
     (Z.length?'<div class="tzCouvLigne">'+(Z.some(z=>z.couverture)?'★ Photo de couverture du rapport : <b>'+X((Z.find(z=>z.couverture).nom||"").replace(/\.jpe?g$/i,""))+'</b>':'Photo de couverture du rapport : pas encore choisie (touche ★ sur une photo)')+'</div>':'')+
     (Z.length?'<div class="tzGrille">'+Z.map((z,i)=>'<div class="tzPh'+(z.couverture?' couv':'')+'"><img data-ph="'+X(z.id)+'" alt=""><button class="tzE'+(z.couverture?' on':'')+'" data-zc="'+i+'" aria-label="Photo de couverture du rapport" aria-pressed="'+(z.couverture?'true':'false')+'">★</button><div class="tzLeg">'+(z.cap!=null?'<b>'+X(rose(z.cap))+'</b> '+Math.round(z.cap)+'°'+(z.capSrc==="avant la prise"?' ?':''):'sans direction')+(z.lat!=null?' · ±'+z.acc+' m':' · sans GPS')+'</div>'+
         '<input data-zn="'+i+'" value="'+X(z.note||"")+'" placeholder="Ce qu’on voit (facultatif)"><button class="ghost tzX" data-zx="'+i+'" aria-label="Retirer">✕</button></div>').join("")+'</div>':'')+
-    '<label class="tzTel"><input type="checkbox" id="tzTel"'+(window.TEL&&window.TEL.actif()?' checked':'')+'><span>Enregistrer aussi chaque photo prise (site et pelles) dans le téléphone <span class="aide">— dossier « Téléchargements », visible dans la Galerie. Si Chrome demande d’autoriser les téléchargements, accepte.</span></span></label>'+
+    '<label class="tzTel"><input type="checkbox" id="tzTel"'+(window.TEL&&window.TEL.actif()?' checked':'')+'><span>Enregistrer aussi chaque photo prise (site et pelles) dans le téléphone <span class="aide">— au nom de l’appareil photo (20261215_112103.jpg), dans le dossier choisi ci-dessous (DCIM › Camera), sinon dans « Téléchargements ».</span></span></label>'+
+    '<div class="aide" id="tzTelDos" style="margin:4px 0 0 28px;line-height:1.6"></div>'+
     '</div>'+
     '<div class="carte-app"><div class="tzTitre"><b>Position des sondages</b></div>'+
     '<div class="aide" style="margin:4px 0 8px">Pose le téléphone sur le sondage, écran vers le ciel, puis « Relever » : 15 s de mesures, moyenne retenue. Les pelles sont déjà placées par leurs photos ; un relevé au même nom (PM1) remplace leur position.</div>'+
@@ -1323,7 +1373,8 @@ function rendu(){ const h=$("plus"); if(!h || !PEL.C) return;
     '</div>';
   for(const im of h.querySelectorAll("img[data-ph]")) PEL.urlDe(im.dataset.ph).then(u=>{ if(u) im.src=u; });
   $("tzPhoto").onclick=viseur;
-  { const ct=$("tzTel"); if(ct) ct.onchange=()=>{ window.TEL.regle(ct.checked); st(ct.checked?"Chaque photo prise sera aussi enregistrée dans le téléphone (Téléchargements).":"Les photos prises ne seront plus copiées dans le téléphone : elles restent dans l’appli jusqu’à l’envoi.", ct.checked?"ok":""); }; }
+  try{ window.TEL.rendu(); }catch(e){}
+  { const ct=$("tzTel"); if(ct) ct.onchange=()=>{ window.TEL.regle(ct.checked); st(ct.checked?"Chaque photo prise sera aussi enregistrée dans le téléphone ("+window.TEL.ou()+", au nom de l’appareil photo).":"Les photos prises ne seront plus copiées dans le téléphone : elles restent dans l’appli jusqu’à l’envoi.", ct.checked?"ok":""); }; }
   $("tzType").onchange=e=>{ typeSel=e.target.value; $("tzNom").value=prochain(typeSel); };
   $("tzRelever").onclick=()=>releve($("tzNom").value);
   h.querySelectorAll("[data-zn]").forEach(i=>i.onchange=()=>{ const z=zig()[+i.dataset.zn]; if(z){ z.note=i.value.trim(); PEL.sauve(true); } });
