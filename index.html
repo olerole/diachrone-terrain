@@ -41,7 +41,7 @@ button:active{transform:translateY(1px)}
 </style>
 </head>
 <body>
-<header><h1>Diachrone Terrain <small>· v270</small></h1><button id="bRes" title="Carte du site : plan de masse, sondages prévus, réseaux des DICT">🗺</button><button id="bDrive" title="Google Drive">☁</button><span id="gps">GPS…</span></header>
+<header><h1>Diachrone Terrain <small>· v271</small></h1><button id="bRes" title="Carte du site : plan de masse, sondages prévus, réseaux des DICT">🗺</button><button id="bDrive" title="Google Drive">☁</button><span id="gps">GPS…</span></header>
 <main>
   <div id="panneau"></div>
   <div class="carte-app"><div id="app"></div></div>
@@ -274,7 +274,7 @@ function sauve(sansSignal){ if(!C) return; C.modifie=Date.now(); clearTimeout(tS
 async function sauveMaintenant(){ clearTimeout(tSauve); try{ await DB.put("chantiers",JSON.parse(JSON.stringify(C))); await DB.put("meta",C.id,"courant"); }catch(e){} }
 async function chantiers(){ try{ return (await DB.tous("chantiers")).sort((a,b)=>(b.modifie||0)-(a.modifie||0)); }catch(e){ return []; } }
 async function bascule(id){ await finDesSuites(); await sauveMaintenant(); const c=await DB.get("chantiers",id); if(!c) return; C=normaliseChantier(c); await DB.put("meta",C.id,"courant"); OUVERT=null; signale(); rendu(); reprise(); }
-async function nouveauChantier(o){ await finDesSuites(); await sauveMaintenant(); C=nouveau(o); OUVERT=null; sauve(); rendu(); return C; }
+async function nouveauChantier(o){ await finDesSuites(); await sauveMaintenant(); C=nouveau(o); OUVERT=null; sauve(); await sauveMaintenant(); rendu(); return C; }
 async function supprimeChantier(id){ const c=await DB.get("chantiers",id); if(!c) return; for(const p of c.items||[]) for(const ph of p.photos||[]) if(ph) oubliePhoto(ph.id); for(const z of c.zig||[]) oubliePhoto(z.id); await DB.del("chantiers",id); }
 
 /* ---------- pelles ---------- */
@@ -389,16 +389,22 @@ async function allegeJpeg(blob,max,q){ try{ const bm=await createImageBitmap(blo
     const b=await new Promise(r=>cv.toBlob(r,"image/jpeg",q)); return b&&b.size<blob.size?b:blob; }catch(e){ return blob; } }
 async function allegeUrl(u,max){ try{ if(!/^data:image\//.test(u)) return u; const b=await (await fetch(u)).blob(), a=await allegeJpeg(b,max,0.8); if(a===b) return u;
     return await new Promise((res,rej)=>{ const r=new FileReader(); r.onload=()=>res(String(r.result)); r.onerror=()=>rej(r.error); r.readAsDataURL(a); }); }catch(e){ return u; } }
+const DRIVE_RE=/^drive:/;
 async function lisJson(texte){
   const d=JSON.parse(texte);
   if(d && d.type==="diachrone-chantier")                          // v189 : chantier préparé dans Diachrone (Fiche terrain)
     return normaliseChantier(nouveau({dossier:String(d.affaire||""), commune:String(d.commune||""), objet:String(d.objet||""), client:String(d.client||""), site:d.site||null, prevus:Array.isArray(d.sondages)?d.sondages:[]}));
   if(d && d.format===FORMAT && Array.isArray(d.items)){
-    const c=normaliseChantier(Object.assign({},d,{id:d.id||uid()}));
-    for(const p of c.items) for(let k=0;k<2;k++){ const ph=p.photos[k]; if(!ph) continue;
-      const src=(d.items.find(q=>q.id===p.id)||{photos:[]}).photos[k]; if(src&&src.jpeg){ const id=uid(); await rangePhoto(id,blobDeB64(src.jpeg)); ph.id=id; } delete ph.jpeg; }
-    c.zig=(d.zig||[]).map(z=>Object.assign({},z)); for(const z of c.zig){ if(z.jpeg){ const id=uid(); await rangePhoto(id,blobDeB64(z.jpeg)); z.id=id; } delete z.jpeg; }
+    const c=normaliseChantier(Object.assign({},d,{id:d.id||uid()})); let manque=0;
+    // v271 : photo jointe au fichier, sinon (« drive:… » : fiche envoyée sans ses photos) celle de ce téléphone ; toujours sous un nouvel identifiant
+    const photo=async ph=>{ const j=ph.jpeg; delete ph.jpeg; const b=(typeof j==="string" && !DRIVE_RE.test(j))?blobDeB64(j):await blobDe(ph.id);
+      if(!b){ manque++; return null; } const id=uid(); await rangePhoto(id,b); ph.id=id; return ph; };
+    for(const p of c.items) for(let k=0;k<2;k++) if(p.photos[k]) p.photos[k]=await photo(Object.assign({},p.photos[k]));
+    const Z=[]; for(const z of d.zig||[]){ const q=await photo(Object.assign({},z)); if(q) Z.push(q); } c.zig=Z;
+    const url=u=>{ if(!DRIVE_RE.test(u||"")) return u; manque++; return null; };
+    for(const r of c.rf){ if(Array.isArray(r.photos)) r.photos=r.photos.map(url); if(r.loin && r.loin.src && !url(r.loin.src)) r.loin=null; if(r.croquis) r.croquis=url(r.croquis); }
     c.points=(d.points||[]).map(p=>Object.assign({},p));
+    Object.defineProperty(c,"photosManquantes",{value:manque, enumerable:false});
     return c; }
   if(d && Array.isArray(d.sondages)){                              // ancienne app terrain « COUPES_PELLE »
     const c=nouveau({date:/^\d{4}-\d\d-\d\d$/.test(d.date||"")?d.date:auj(), dateAuto:false, outil:d.outil||"Pelle 3 t", dossier:d.ref||"", objet:d.objet||"", commune:String(d.ville||"").replace(/\s*\(\d+\)\s*$/,""), client:d.client||""});
@@ -414,15 +420,33 @@ async function lisJson(texte){
     return c; }
   throw new Error("fichier non reconnu (ni pelles Diachrone, ni ancienne app terrain)");
 }
+const norme=n=>String(n||"").trim().toUpperCase().replace(/\s+/g,"");
+const estVide=c=>!c || !((c.items||[]).length || (c.zig||[]).length || (c.points||[]).length || (c.rf||[]).length);
+// v271 : « ajouter » reprend aussi les photos du site, les positions relevées et les sondages prévus (ils étaient perdus)
+function ajouteReste(c){
+  C.zig=C.zig||[]; const couv=C.zig.some(z=>z.couverture);
+  for(const z of c.zig||[]){ if(C.zig.some(q=>q.t===z.t && q.nom===z.nom)){ oubliePhoto(z.id); continue; } if(couv) delete z.couverture; C.zig.push(z); }
+  C.points=C.points||[];
+  for(const p of c.points||[]){ const i=C.points.findIndex(q=>norme(q.nom)===norme(p.nom));
+    if(i<0){ C.points.push(p); continue; }
+    const q=C.points[i];
+    if(q.id===p.id || distM(q,p)<=15){ if((p.t||0)>(q.t||0)) C.points[i]=p; continue; }          // même sondage relevé deux fois : le relevé le plus récent
+    const m=/^([A-Z]+)\d+$/.exec(norme(p.nom)); let n=1; if(m){ while(C.points.concat(c.points).some(x=>norme(x.nom)===m[1]+n) || (m[1]==="PM" && C.items.some(x=>norme(x.num)==="PM"+n))) n++; p.nom=m[1]+n; }
+    else p.nom=p.nom+" bis"; C.points.push(p); }
+  const V=C.prevus=C.prevus||[]; for(const s of c.prevus||[]) if(s && !V.some(q=>q && norme(q.nom)===norme(s.nom))) V.push(s); }
 async function importeJson(texte,mode){            // mode : "remplace" | "ajoute"
   const c=await lisJson(texte);
-  if(mode==="ajoute" && C.items.length){
+  if(mode==="ajoute" && !estVide(C)){
     const pris=new Set(C.items.map(p=>String(p.num).toUpperCase()));
-    for(const p of c.items){ if(pris.has(String(p.num).toUpperCase())) p.num=prochainNum(); C.items.push(p); pris.add(String(p.num).toUpperCase()); }
+    for(const p of c.items){ if(C.items.some(q=>q.id===p.id)) p.id=uid(); if(pris.has(String(p.num).toUpperCase())) p.num=prochainNum(); C.items.push(p); pris.add(String(p.num).toUpperCase()); }
     for(const k of ["dossier","commune","objet","client"]) if(!C[k]&&c[k]) C[k]=c[k];
-    if(Array.isArray(c.rf) && c.rf.length){ C.rf=Array.isArray(C.rf)?C.rf:[]; for(const r of c.rf){ if(!r||!r.id) continue; const i=C.rf.findIndex(q=>q&&q.id===r.id); if(i>=0) C.rf[i]=r; else C.rf.push(r); } }
-  } else { await finDesSuites(); await sauveMaintenant(); C=c; }
-  OUVERT=null; sauve(); rendu(); return c;
+    if(Array.isArray(c.rf) && c.rf.length){ C.rf=Array.isArray(C.rf)?C.rf:[]; for(const r of c.rf){ if(!r||!r.id) continue; const i=C.rf.findIndex(q=>q&&q.id===r.id); if(i>=0){ C.rf[i]=r; continue; }
+        if(C.rf.some(q=>norme(q.nom)===norme(r.nom))) r.nom="RF"+rfNumT(); C.rf.push(r); } }
+    ajouteReste(c);
+  } else { await finDesSuites(); await sauveMaintenant();
+    try{ if(await DB.get("chantiers",c.id)) c.id=uid(); }catch(e){ c.id=uid(); }          // v271 : fichier d'un chantier déjà dans le téléphone : ouvert à côté, jamais écrit par-dessus
+    C=c; }
+  OUVERT=null; sauve(); await sauveMaintenant(); rendu(); return c;
 }
 async function partage(file,titre,texte){
   try{ if(navigator.canShare && navigator.canShare({files:[file]})){ await navigator.share({files:[file],title:titre||file.name,text:texte||""}); return "partage"; } }
@@ -816,7 +840,7 @@ function rfLiaisons(){ const z=H&&H.querySelector(".rf-zone"); if(!z || z._rf) r
       r.loin.u=(ev.clientX-b.left)/b.width; r.loin.v=(ev.clientY-b.top)/b.height; sauve(); rfLoinDessin(cv,r); rfTeteT(cv.closest(".pel-carte"),r); const cap=cv.parentNode.querySelector(".pel-cap"); if(cap) cap.textContent="Repère posé — touche ailleurs pour le déplacer"; return; }
     const b=ev.target.closest("[data-rfa]"); if(!b) return; const a=b.dataset.rfa, el=b.closest("[data-rfid]"), r=el?(C.rf||[]).find(q=>q.id===el.dataset.rfid):null;
     if(a==="nouv"){ C.rf=C.rf||[]; const q=rfVideT(rfNumT()); C.rf.push(q); RF_OUV=q.id; sauve(); rfRenduT(); etat(q.nom+" créée — prends les 2 photos de la reconnaissance et la photo lointaine.","ok");
-      if(OPT.mobile && GPS && GPS.releve) GPS.releve(12000).then(g=>{ if(g && q.lat==null){ q.lat=g.lat; q.lon=g.lon; sauve(true); } }).catch(()=>{}); return; }
+      if(OPT.mobile && GPS && GPS.releve) GPS.releve(12000).then(g=>{ if(g && g.acc<=GPS_MAX && q.lat==null){ q.lat=g.lat; q.lon=g.lon; q.acc=Math.round(g.acc); sauve(true); } }).catch(()=>{}); return; }
     if(!r) return;
     if(a==="ouvre"){ RF_OUV=RF_OUV===r.id?null:r.id; rfRenduT(); return; }
     if(a==="sup"){ if(!confirm("Supprimer "+r.nom+" ?")) return; C.rf=C.rf.filter(q=>q!==r); sauve(); rfRenduT(); return; }
@@ -938,7 +962,7 @@ return { FORMAT, LITHOS, TENUES, FINS, OUTILS, DESC, GPS, exifLit, estHeic, norm
   get C(){ return C; }, demarre, monte, rendu, renduListe, majCarte, ouvre, etat, sauve, sauveMaintenant, chantiers, bascule, nouveauChantier, supprimeChantier,
   ajoute, retire, renumerote, place, ajoutePhoto, retirePhoto, importePhotos, exporteJson, lisJson, importeJson, partage, resume, nomFichier,
   blobDe, urlDe, eauDe, verifie, permCalc, permKTxt, ecoute:f=>ecouteurs.add(f), get ouvert(){ return OUVERT; },
-  uid, rangePhoto, oubliePhoto, b64De, blobDeB64, choisitFichier, allegeJpeg };
+  uid, estVide, rfEtat:rfEtatT, rangePhoto, oubliePhoto, b64De, blobDeB64, choisitFichier, allegeJpeg };
 })();
 
 </script>
@@ -1082,13 +1106,16 @@ function drvRelache(w){ try{ if(w) w.release(); }catch(e){} }
     finally{ $("bEnvoi").disabled=false; DRV_ENVOI=false; drvRelache(eveil); drvPlanifie(); } }
   async function ouvre(){
     const i=document.createElement("input"); i.type="file"; i.accept=".json,application/json"; i.onchange=async()=>{ const f=i.files[0]; if(!f) return;
-      try{ const mode=PEL.C.items.length&&!confirm("Remplacer les pelles en cours par celles du fichier ?\n(Annuler : les ajouter)")?"ajoute":"remplace";
-        const c=await PEL.importeJson(await f.text(),mode); st("« "+f.name+" » : "+c.items.length+" pelle(s).","ok"); }catch(e){ st("Fichier non lu : "+(e.message||e),"err"); } }; i.click(); }
+      try{ const mode=!PEL.estVide(PEL.C)&&!confirm("Ouvrir ce fichier comme un autre chantier ? (le chantier en cours reste enregistré sur le téléphone)\n(Annuler : l’ajouter au chantier en cours)")?"ajoute":"remplace";
+        const c=await PEL.importeJson(await f.text(),mode), n=(L,x)=>(L||[]).length?", "+L.length+" "+x:"", m=c.photosManquantes||0;
+        st("« "+f.name+" » : "+c.items.length+" pelle(s)"+n(c.points,"position(s) de sondage")+n(c.rf,"RF")+n(c.zig,"photo(s) du site")+"."+(m?" "+m+" photo(s) absente(s) du fichier : elles sont sur Google Drive (Photos terrain).":""),m?"":"ok"); }catch(e){ st("Fichier non lu : "+(e.message||e),"err"); } }; i.click(); }
+  const Xh=v=>String(v==null?"":v).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"})[c]);
+  const contenu=c=>{ const L=[(c.items||[]).length+" pelle(s)"], a=(T,x)=>{ if((T||[]).length) L.push(T.length+" "+x); }; a(c.points,"position(s)"); a(c.rf,"RF"); a(c.zig,"photo(s) du site"); return L.join(", "); };
   async function chantiers(){
     const h=$("panneau"); if(h.dataset.p==="ch" && h.innerHTML){ h.innerHTML=""; h.dataset.p=""; return; } h.dataset.p="ch";
     const L=await PEL.chantiers();
     h.innerHTML='<div class="carte-app"><div style="display:flex;align-items:center;gap:10px"><b style="flex:1">Chantiers sur ce téléphone</b><button id="cNouv">Nouveau chantier</button><button id="cAff" class="ghost" title="Chantier préparé dans Diachrone (Google Drive)">Depuis une affaire</button></div><div id="cSt" class="status"></div>'+
-      L.map(c=>'<div class="ch"><span>'+PEL.dateFr(c.date)+' — '+(c.dossier||"sans n°")+(c.commune?' — '+c.commune:'')+' — '+(c.items||[]).length+' pelle(s)'+(c.id===PEL.C.id?' <b>(en cours)</b>':'')+'</span>'+
+      L.map(c=>'<div class="ch"><span>'+PEL.dateFr(c.date)+' — '+Xh(c.dossier||"sans n°")+(c.commune?' — '+Xh(c.commune):'')+' — '+contenu(c)+(c.id===PEL.C.id?' <b>(en cours)</b>':'')+'</span>'+
         (c.id===PEL.C.id?'':'<button class="ghost" data-o="'+c.id+'">Ouvrir</button><button class="ghost" data-s="'+c.id+'">✕</button>')+'</div>').join("")+'</div>';
     $("cAff").onclick=async()=>{ const cs=(m,c)=>{ const e=$("cSt"); if(e){ e.textContent=m; e.className="status"+(c?" "+c:""); } };
       if(!drvPret()){ cs("Lie d’abord le téléphone à Google Drive (☁).","err"); return; }
@@ -1102,13 +1129,14 @@ function drvRelache(w){ try{ if(w) w.release(); }catch(e){} }
         if(fc){ const r=await drvAppel({action:"lire", id:fc.id}); ch=JSON.parse(r.texte||"{}"); if(!ch || ch.type!=="diachrone-chantier") ch=null; }
         if(fr_){ try{ const r=await drvAppel({action:"lire", id:fr_.id}); pq=RES.valide(JSON.parse(r.texte||"{}")); }catch(e){ pq=null; } }
         const o=ch||pq||{};
-        if(PEL.C.items.length && !confirm("Commencer le chantier de l’affaire "+aff+" ? (le chantier en cours reste enregistré sur le téléphone)")) return;
+        if(!PEL.estVide(PEL.C) && !confirm("Commencer le chantier de l’affaire "+aff+" ? (le chantier en cours reste enregistré sur le téléphone)")) return;
         await PEL.nouveauChantier({dossier:aff, commune:String(o.commune||""), objet:String((ch&&ch.objet)||""), client:String((ch&&ch.client)||""), site:o.site||null, prevus:(ch&&Array.isArray(ch.sondages))?ch.sondages:[]});
-        if(pq){ try{ await RES.range(pq); }catch(e){} }
+        if(!pq && !fr_) pq=RES.pqChantier();                                     // v271 : pas de plan, mais des sondages prévus
+        if(pq){ try{ await RES.range(pq); }catch(e){} RES.gardeFond(pq,true).catch(()=>{}); }
         $("panneau").innerHTML=""; $("panneau").dataset.p="";
-        st("Chantier de l’affaire "+aff+(o.commune?" ("+o.commune+")":"")+" prêt"+(pq?" — "+(pq.plans.some(p=>p.id==="plan-masse")?"plan de masse et ":"")+"plans gardés dans le téléphone (🗺)":"")+((ch&&Array.isArray(ch.sondages)&&ch.sondages.some(x=>x.prevu))?" ; "+ch.sondages.filter(x=>x.prevu).length+" sondage(s) prévu(s) sur la carte 🗺":"")+".","ok"); }
+        st("Chantier de l’affaire "+aff+(o.commune?" ("+o.commune+")":"")+" prêt"+(pq&&pq.plans.length?" — "+(pq.plans.some(p=>p.id==="plan-masse")?"plan de masse et ":"")+"plans gardés dans le téléphone (🗺)":"")+((ch&&Array.isArray(ch.sondages)&&ch.sondages.some(x=>x.prevu))?" ; "+ch.sondages.filter(x=>x.prevu).length+" sondage(s) prévu(s) sur la carte 🗺":"")+".","ok"); }
       catch(e){ cs("Google Drive : "+(e.message||e),"err"); } };
-    $("cNouv").onclick=async()=>{ if(PEL.C.items.length && !confirm("Commencer un nouveau chantier ? (le chantier en cours reste enregistré sur le téléphone)")) return; await PEL.nouveauChantier(); h.innerHTML=""; };
+    $("cNouv").onclick=async()=>{ if(!PEL.estVide(PEL.C) && !confirm("Commencer un nouveau chantier ? (le chantier en cours reste enregistré sur le téléphone)")) return; await PEL.nouveauChantier(); h.innerHTML=""; };
     h.querySelectorAll("[data-o]").forEach(b=>b.onclick=async()=>{ await PEL.bascule(b.dataset.o); h.innerHTML=""; });
     h.querySelectorAll("[data-s]").forEach(b=>b.onclick=async()=>{ if(!confirm("Supprimer ce chantier et ses photos du téléphone ?")) return; await PEL.supprimeChantier(b.dataset.s); h.innerHTML=""; chantiers(); }); }
   function drive(){
@@ -1137,8 +1165,13 @@ function drvRelache(w){ try{ if(w) w.release(); }catch(e){} }
   // v189 : contrôle avant de quitter le chantier (photos, eau, positions, essais, photos du site, envoi)
   function finChantier(){ const h=$("panneau"); if(h.dataset.p==="fin" && h.innerHTML){ h.innerHTML=""; h.dataset.p=""; return; } h.dataset.p="fin";
     const C=PEL.C, L=[], X=v=>String(v==null?"":v).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"})[c]);
-    if(!C.items.length) L.push({t:"aucune pelle saisie"});
+    const nn=v=>String(v||"").trim().toUpperCase().replace(/\s+/g,"");
+    if(!C.items.length && !(C.points||[]).length && !(C.rf||[]).length) L.push({t:"aucun sondage : ni pelle, ni position relevée, ni reconnaissance de fondation"});
+    const faits=new Set([].concat((C.items||[]).map(p=>nn(p.num)),(C.points||[]).map(p=>nn(p.nom)),(C.rf||[]).map(r=>nn(r.nom)))), reste=(C.prevus||[]).filter(s=>s && s.prevu && s.nom && !faits.has(nn(s.nom)));
+    if(reste.length) L.push({t:"sondages prévus au bureau et pas faits : <b>"+reste.map(s=>X(s.nom)).join(", ")+"</b>"});
     for(const p of C.items){ const v=PEL.verifie(p); if(v.length) L.push({t:"<b>"+X(p.num)+"</b> : "+X(v.join(" · ")), id:p.id}); }
+    for(const r of C.rf||[]){ const v=PEL.rfEtat(r); if(v.length) L.push({t:"<b>"+X(r.nom)+"</b> : "+X(v.join(" · "))}); }
+    for(const p of C.points||[]) if(p.acc>10) L.push({t:"<b>"+X(p.nom)+"</b> : position peu précise (±"+Math.round(p.acc)+" m), à relever de nouveau si possible"});
     const zig=C.zig||[]; if(!zig.length) L.push({t:"aucune photo du site (carte « Photos du site »)"}); else if(!zig.some(z=>z && z.couverture)) L.push({t:"photo de couverture du rapport non choisie (★ sur une photo du site)"});
     if(!String(C.dossier||"").trim()) L.push({t:"n° de dossier non indiqué (Diachrone retrouve sinon le chantier par la commune)"});
     const ok=!L.length;
@@ -1424,6 +1457,13 @@ const pret=()=>{ if(PEL.C) rendu(); else setTimeout(pret,150); }; pret();
    (photo aérienne ou plan, cadastre) quand il y a du réseau ; sans réseau, les plans seuls.
    La position GPS d'un téléphone est précise à quelques mètres : la carte aide à se repérer, elle ne remplace ni le marquage-piquetage
    ni la classe de précision portée par les plans des exploitants. ===== */
+/* ===== Diachrone Terrain v271 (25/12/2026) — chantier sans réseau et import sans perte =====
+   - Fond IGN du site (photo aérienne, plan, cadastre) gardé dans le téléphone : d'office avec « Depuis une affaire », ou bouton de la carte 🗺.
+   - La carte n'affiche plus d'office les plans d'une autre affaire que celle du chantier ouvert.
+   - « Ouvrir un fichier… » puis « ajouter » : photos du site, positions relevées et sondages prévus repris ; un fichier déjà dans le téléphone
+     n'est plus écrit par-dessus le chantier enregistré.
+   - « Fin de chantier » : sondages prévus pas faits, RF incomplètes, positions peu précises.
+   - Réseau trop lent : la page gardée s'ouvre au bout de 2,5 s (sw.js). ===== */
 /* ===== Diachrone Terrain v270 (16/12/2026) — plan de masse et implantation des sondages sur la carte 🗺 =====
    Demande : « j'ouvre ce numéro d'affaire et j'obtiens dans l'onglet cartes et réseaux le plan de masse qui est géoréférencé et où je peux
    me positionner […] j'aurai accès à l'implantation initiale des sondages que j'avais prévus ».
@@ -1457,7 +1497,7 @@ const RES=(()=>{ "use strict";
     const L=((await drvAppel({action:"liste", affaire:aff, commune})).fichiers||[]).filter(f=>/r[ée]seaux DICT\.json$/i.test(f.nom)).sort((a,b)=>String(b.date).localeCompare(String(a.date)));
     if(!L.length) throw new Error("pas de fichier « réseaux DICT » sur Google Drive pour "+(aff?"l'affaire "+aff:"ce chantier (indique le n° d'affaire)"));
     const r=await drvAppel({action:"lire", id:L[0].id}); if(!r.texte) throw new Error("fichier vide"); return valide(JSON.parse(r.texte)); }
-  async function montre(pq){ E.pq=pq; E.cible=null; E.rel=null; E.imgs.clear(); E.vis.clear(); for(const p of pq.plans) E.vis.set(p.id,true);
+  async function montre(pq){ E.pq=pq; E.montrePour=chId(); E.choixPour=null; E.cible=null; E.rel=null; E.imgs.clear(); E.vis.clear(); for(const p of pq.plans) E.vis.set(p.id,true);
     await Promise.all(pq.plans.map(p=>new Promise(res=>{ const im=new Image(); im.onload=()=>{ E.imgs.set(p.id,im); res(); }; im.onerror=()=>res(); im.src=p.img; })));
     cadre(); calques(false); dessine(); titre(); }
   /* ---------- vue ---------- */
@@ -1474,9 +1514,29 @@ const RES=(()=>{ "use strict";
   const ecran=(x,y)=>{ const cv=$("resCv"); return [(x-E.cx)*E.k+cv.width/2, -(y-E.cy)*E.k+cv.height/2]; };
   /* ---------- fond de carte IGN (quand il y a du réseau) ---------- */
   const COUCHES={photo:["ORTHOIMAGERY.ORTHOPHOTOS","image/jpeg","normal",19], plan:["GEOGRAPHICALGRIDSYSTEMS.PLANIGNV2","image/png","normal",19], cad:["CADASTRALPARCELS.PARCELLAIRE_EXPRESS","image/png","PCI vecteur",19]};
-  function tuile(c,z,x,y){ const cle=c+"/"+z+"/"+x+"/"+y; let t=E.tuiles.get(cle); if(t) return t; if(E.tuiles.size>420){ let n=0; for(const k of E.tuiles.keys()){ E.tuiles.delete(k); if(++n>140) break; } }
-    const [layer,fmt,style]=COUCHES[c], im=new Image(); t={im,ok:false}; E.tuiles.set(cle,t); im.onload=()=>{ t.ok=true; redessine(); }; im.onerror=()=>{ t.err=true; };
-    im.src="https://data.geopf.fr/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER="+layer+"&STYLE="+encodeURIComponent(style)+"&FORMAT="+encodeURIComponent(fmt)+"&TILEMATRIXSET=PM&TILEMATRIX="+z+"&TILEROW="+y+"&TILECOL="+x; return t; }
+  function tuile(c,z,x,y){ const cle=c+"/"+z+"/"+x+"/"+y; let t=E.tuiles.get(cle); if(t && !(t.err && Date.now()-t.err>10000)) return t; if(E.tuiles.size>420){ let n=0; for(const k of E.tuiles.keys()){ E.tuiles.delete(k); if(++n>140) break; } }
+    const im=new Image(), url=urlTuile(c,z,x,y); t={im,ok:false}; E.tuiles.set(cle,t); let local="";
+    im.onload=()=>{ t.ok=true; if(local) URL.revokeObjectURL(local); redessine(); }; im.onerror=()=>{ t.err=Date.now(); };
+    (async()=>{ let r=null; try{ r=window.caches?await caches.match(url):null; if(r) local=URL.createObjectURL(await r.blob()); }catch(e){ local=""; }          // v271 : tuile gardée dans le téléphone d'abord
+      if(local) im.src=local; else if(navigator.onLine!==false) im.src=url; else t.err=Date.now(); })();
+    return t; }
+  const urlTuile=(c,z,x,y)=>{ const [layer,fmt,style]=COUCHES[c]; return "https://data.geopf.fr/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER="+layer+"&STYLE="+encodeURIComponent(style)+"&FORMAT="+encodeURIComponent(fmt)+"&TILEMATRIXSET=PM&TILEMATRIX="+z+"&TILEROW="+y+"&TILECOL="+x; };
+  /* ---------- v271 : fond de carte du site gardé dans le téléphone (photo aérienne, Plan IGN, cadastre), pour les chantiers sans réseau ---------- */
+  const nomFond=pq=>"ign-"+cleDe(pq);
+  function tuilesSite(pq){ const Q=[]; for(const pa of (pq.parcelles||[])) for(const q of (pa.a||[])) Q.push(merc(q[0],q[1])); for(const s of (pq.sondages||[])) if(s && isFinite(+s.lat) && isFinite(+s.lon)) Q.push(merc(+s.lon,+s.lat));
+    if(pq.site) Q.push(merc(pq.site.lon,pq.site.lat)); if(!Q.length) return [];
+    const M=150, x0=Math.min(...Q.map(q=>q[0]))-M, x1=Math.max(...Q.map(q=>q[0]))+M, y0=Math.min(...Q.map(q=>q[1]))-M, y1=Math.max(...Q.map(q=>q[1]))+M, L=[];
+    for(let z=15;z<=19;z++){ const T=TOUR/Math.pow(2,z), P=[]; for(let y=Math.floor((TOUR/2-y1)/T);y<=Math.floor((TOUR/2-y0)/T);y++) for(let x=Math.floor((x0+TOUR/2)/T);x<=Math.floor((x1+TOUR/2)/T);x++) for(const c of ["photo","plan","cad"]) P.push(urlTuile(c,z,x,y));
+      if(L.length+P.length>900) break; L.push(...P); }                                      // très grand site : niveaux les plus fins laissés de côté
+    return L; }
+  async function gardeFond(pq,discret){ if(!window.caches || !pq) return null; const L=tuilesSite(pq); if(!L.length){ if(!discret) st("Pas de parcelle ni de sondage : fond de carte non gardé.","err"); return null; }
+    const ca=await caches.open(nomFond(pq)), file=L.slice(); let ok=0, ko=0;
+    const une=async u=>{ if(await ca.match(u)){ ok++; return; } const ac=new AbortController(), tm=setTimeout(()=>ac.abort(),20000);
+      try{ const r=await fetch(u,{credentials:"omit", signal:ac.signal}); if(!r.ok) throw new Error("HTTP "+r.status); await ca.put(u,r); ok++; }catch(e){ ko++; } finally{ clearTimeout(tm); } };
+    await Promise.all([0,1,2,3,4,5].map(async()=>{ while(file.length && ko<25){ await une(file.shift()); if(!discret) st("Fond de carte : "+(ok+ko)+" / "+L.length+"…"); } }));
+    ko=L.length-ok; const lie=E.pq && cleDe(E.pq)===cleDe(pq); if(lie) for(const [k,t] of E.tuiles) if(t.err) E.tuiles.delete(k);
+    if(!discret) st(ko?"Fond de carte gardé en partie ("+ok+" / "+L.length+" tuiles) : recommence avec du réseau.":"✓ Fond de carte du site gardé dans le téléphone : visible sans réseau.",ko?"err":"ok"); redessine(); return {ok,ko}; }
+  async function etatFond(pq){ try{ const L=tuilesSite(pq); if(!L.length || !await caches.has(nomFond(pq))) return ""; const n=(await (await caches.open(nomFond(pq))).keys()).length; return n>=L.length?"complet":"partiel"; }catch(e){ return ""; } }
   function fond(c2d,c){ const cv=$("resCv"), zMax=COUCHES[c][3], z=Math.max(3,Math.min(zMax,Math.round(Math.log2(E.k*TOUR/256)))), n=Math.pow(2,z), res=TOUR/(256*n), ts=256*res*E.k;
     const x0=E.cx-cv.width/2/E.k, x1=E.cx+cv.width/2/E.k, y0=E.cy-cv.height/2/E.k, y1=E.cy+cv.height/2/E.k;
     const tx0=Math.floor((x0+TOUR/2)/(256*res)), tx1=Math.floor((x1+TOUR/2)/(256*res)), ty0=Math.floor((TOUR/2-y1)/(256*res)), ty1=Math.floor((TOUR/2-y0)/(256*res));
@@ -1487,12 +1547,12 @@ const RES=(()=>{ "use strict";
   function redessine(){ if(E.attente) return; E.attente=true; requestAnimationFrame(()=>{ E.attente=false; dessine(); }); }
   function dessine(){ const cv=$("resCv"); if(!cv || !$("resVue") || $("resVue").style.display==="none") return; taille(); const c=cv.getContext("2d"), W=cv.width, H=cv.height, d=E.dpr||1, pq=E.pq;
     c.setTransform(1,0,0,1,0,0); c.globalAlpha=1; c.globalCompositeOperation="source-over"; c.fillStyle="#F4F3EE"; c.fillRect(0,0,W,H);
-    if(E.fond!=="aucun" && navigator.onLine!==false){ c.globalAlpha=pq?(E.fond==="photo"?0.55:0.7):1; fond(c,E.fond); c.globalAlpha=1; }      // fond éclairci sous les plans : les réseaux restent lisibles
+    if(E.fond!=="aucun"){ c.globalAlpha=pq?(E.fond==="photo"?0.55:0.7):1; fond(c,E.fond); c.globalAlpha=1; }      // fond éclairci sous les plans : les réseaux restent lisibles
     if(pq){ c.globalAlpha=E.op; c.globalCompositeOperation="multiply";
       for(const p of pq.plans){ const im=E.imgs.get(p.id); if(!im || !E.vis.get(p.id)) continue; const A=p.A, k=E.k;
         c.setTransform(k*A[0],-k*A[3],k*A[1],-k*A[4],k*(A[2]-E.cx)+W/2,-k*(A[5]-E.cy)+H/2); c.drawImage(im,0,0,p.w,p.h); }
       c.setTransform(1,0,0,1,0,0); c.globalAlpha=1; c.globalCompositeOperation="source-over"; }
-    if(E.cad && navigator.onLine!==false) fond(c,"cad");
+    if(E.cad) fond(c,"cad");
     if(pq){ c.lineJoin="round";
       for(const pa of (pq.parcelles||[])){ c.beginPath(); pa.a.forEach((q,i)=>{ const m=merc(q[0],q[1]), s=ecran(m[0],m[1]); i?c.lineTo(s[0],s[1]):c.moveTo(s[0],s[1]); }); c.closePath(); c.strokeStyle="#E53935"; c.lineWidth=2.6*d; c.setLineDash([9*d,5*d]); c.stroke(); c.setLineDash([]); }
       prevusDessin(c,d); }
@@ -1507,7 +1567,7 @@ const RES=(()=>{ "use strict";
       c.fillStyle="#111"; c.font="600 "+Math.round(11.5*d)+"px system-ui, sans-serif"; c.textAlign="center"; c.textBaseline="alphabetic"; c.fillText(L+" m",x+lp/2,y-5*d); }
     pied(g); navMaj(g); }
   function pied(g){ const e=$("resPied"); if(!e) return; const hors=navigator.onLine===false;
-    e.innerHTML=(g?'<b>GPS ±'+Math.round(g.acc)+' m</b>':'<b>GPS : '+((PELG() && PELG().err)||"en attente")+'</b>')+(hors?' · hors réseau : plans seuls':'')+
+    e.innerHTML=(g?'<b>GPS ±'+Math.round(g.acc)+' m</b>':'<b>GPS : '+((PELG() && PELG().err)||"en attente")+'</b>')+(hors?' · hors réseau : plans et fond gardés dans le téléphone':'')+
       (E.cible?' — implantation à quelques mètres près (GPS du téléphone, calage du plan) : à reprendre au décamètre depuis une limite ou le bâti si besoin.':' — repère indicatif : la classe de précision des plans et le marquage-piquetage font foi.'); }
   /* ---------- v270 : sondages prévus au bureau, aller à un sondage ---------- */
   const TYP={pm:["#ED7D31","#FBE5D6","pelle"], pd:["#FF0000","#FFCCCC","pénétromètre"], sp:["#00B050","#CCF2DC","forage"], rf:["#00B050","#CCF2DC","reco. de fondation"], pz:["#00838F","#B2EBF2","piézomètre"], x:["#7B1FA2","#E1BEE7","sondage"]};
@@ -1570,6 +1630,7 @@ const RES=(()=>{ "use strict";
   function navAction(a){ const s=E.cible; if(!s) return;
     if(a==="ferme"){ E.cible=null; navMaj(null); redessine(); return; }
     if(a==="centre"){ const cv=$("resCv"), m=merc(s.lon,s.lat); E.cx=m[0]; E.cy=m[1]; const kMin=Math.min(cv.width,cv.height)/70; if(E.k<kMin) E.k=kMin; E.suit=false; boutons(); redessine(); return; }
+    if((a==="pelle"||a==="releve") && autreAffaire(s)) return;
     if(a==="pelle"){ creePelle(s).catch(e=>{ E.rel=null; st("Pelle : "+(e.message||e),"err"); navMaj(PELG()&&PELG().frais()); }); return; }
     if(a==="releve") releveIci(s); }
   function choisit(i){ const L=prevus(), s=typeof i==="number"?L[i]:i; if(!s) return; E.cible={nom:String(s.nom), lat:+s.lat, lon:+s.lon, type:s.type||""};
@@ -1629,14 +1690,15 @@ const RES=(()=>{ "use strict";
   /* ---------- panneau : plans, fond, fichiers ---------- */
   const X=s=>String(s==null?"":s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"})[c]);
   async function calques(ouvre){ const h=$("resCalques"); if(!h) return; if(ouvre===false){ h.style.display="none"; return; } if(ouvre!==true && h.style.display==="block"){ h.style.display="none"; return; }
-    const pq=E.pq; let L=[]; try{ L=(await DBR.tous()).sort((a,b)=>b.t-a.t); }catch(e){}
+    const pq=E.pq; let L=[]; try{ L=(await DBR.tous()).sort((a,b)=>b.t-a.t); }catch(e){} const fg=pq?await etatFond(pq):"";
     const lie=typeof drvPret==="function" && drvPret(), aff=affCourante()||(pq && pq.affaire)||"";
     h.innerHTML='<div class="resP">'+
       (pq?(pq.plans.length?'<b>Plans</b>':'')+pq.plans.map(p=>'<label class="resL"><input type="checkbox" data-p="'+X(p.id)+'"'+(E.vis.get(p.id)?" checked":"")+'><span class="resC" style="background:'+X(p.coul||"#455A64")+'"></span><span>'+X(p.nom)+
           '<small>'+(p.calage==="masse"?"plan de masse calé sur le cadastre (Diachrone)":p.calage==="exact"?"calé d’après les coordonnées du plan":p.calage==="auto"?"calé sur le cadastre":p.calage==="main"?"calé à la main":"")+(p.echelle?" · 1/"+p.echelle:"")+'</small></span></label>').join("")+
         '<div class="resR"><span>Opacité</span><input type="range" id="resOp" min="15" max="100" value="'+Math.round(E.op*100)+'"></div>'+
-        '<b style="margin-top:8px">Fond de carte (avec du réseau)</b><div class="resR">'+[["photo","Photo aérienne"],["plan","Plan IGN"],["aucun","Aucun"]].map(([k,l])=>'<label><input type="radio" name="resFond" value="'+k+'"'+(E.fond===k?" checked":"")+'> '+l+'</label>').join("")+'</div>'+
+        '<b style="margin-top:8px">Fond de carte</b><div class="resR">'+[["photo","Photo aérienne"],["plan","Plan IGN"],["aucun","Aucun"]].map(([k,l])=>'<label><input type="radio" name="resFond" value="'+k+'"'+(E.fond===k?" checked":"")+'> '+l+'</label>').join("")+'</div>'+
         '<label class="resL"><input type="checkbox" id="resCad"'+(E.cad?" checked":"")+'><span>Cadastre par-dessus</span></label>'+
+        '<div class="resR"><button id="resGarde" class="ghost">Garder le fond hors réseau</button><span class="resInfo">'+(fg==="complet"?"✓ gardé dans le téléphone":fg==="partiel"?"gardé en partie":"photo, plan et cadastre autour du site")+'</span></div>'+
         '<div class="resInfo">Fichier préparé le '+X(new Date(pq.date||Date.now()).toLocaleDateString("fr-FR"))+(pq.commune?" — "+X(pq.commune):"")+'. '+(pq.sondages||[]).length+' sondage(s) prévu(s).</div>'+prevusHtml()+'<hr>':'')+
       '<b>Charger des plans</b><div class="resR"><input id="resAff" placeholder="n° d’affaire (2026-1300)" value="'+X(aff)+'" autocapitalize="off" autocorrect="off"></div>'+
       '<div class="resR"><button id="resDrive"'+(lie?"":" disabled")+'>Charger depuis Google Drive</button><button id="resOuvre" class="ghost">Ouvrir un fichier…</button></div>'+
@@ -1648,11 +1710,12 @@ const RES=(()=>{ "use strict";
     h.querySelectorAll("[data-p]").forEach(e=>e.onchange=()=>{ E.vis.set(e.dataset.p,e.checked); redessine(); });
     if($("resOp")) $("resOp").oninput=ev=>{ E.op=(+ev.target.value)/100; redessine(); };
     h.querySelectorAll('[name="resFond"]').forEach(e=>e.onchange=()=>{ E.fond=e.value; redessine(); }); if($("resCad")) $("resCad").onchange=ev=>{ E.cad=ev.target.checked; redessine(); };
+    if($("resGarde")) $("resGarde").onclick=async()=>{ const p=E.pq; if(!p) return; h.style.display="none"; if(p.local) await range(p); await gardeFond(p); };
     $("resFermeP").onclick=()=>{ h.style.display="none"; };
-    $("resDrive").onclick=async()=>{ const a=$("resAff").value.trim(); st("Google Drive : recherche des plans…"); try{ const pq2=await deDrive(a); await range(pq2); await montre(pq2); st("✓ "+pq2.plans.length+" plan(s) chargé(s) et gardé(s) dans le téléphone.","ok"); }catch(e){ st("Google Drive : "+(e.message||e),"err"); } };
-    $("resOuvre").onclick=()=>{ const i=document.createElement("input"); i.type="file"; i.accept=".json,application/json"; i.onchange=async()=>{ const f=i.files[0]; if(!f) return; try{ const pq2=valide(JSON.parse(await f.text())); await range(pq2); await montre(pq2); st("✓ « "+f.name+" » : "+pq2.plans.length+" plan(s), gardé(s) dans le téléphone.","ok"); }catch(e){ st("Fichier non lu : "+(e.message||e),"err"); } }; i.click(); };
-    h.querySelectorAll("[data-o]").forEach(b=>b.onclick=async()=>{ const e=await DBR.get(b.dataset.o); if(e){ try{ localStorage.setItem(LS,e.cle); }catch(x){} await montre(e.pq); } });
-    h.querySelectorAll("[data-s]").forEach(b=>b.onclick=async()=>{ if(!confirm("Retirer ces plans du téléphone ?")) return; await DBR.del(b.dataset.s); if(E.pq && cleDe(E.pq)===b.dataset.s){ E.pq=null; titre(); redessine(); } calques(true); }); }
+    $("resDrive").onclick=async()=>{ const a=$("resAff").value.trim(); st("Google Drive : recherche des plans…"); try{ const pq2=await deDrive(a); await range(pq2); await montre(pq2); aLaMain(); st("✓ "+pq2.plans.length+" plan(s) chargé(s) et gardé(s) dans le téléphone.","ok"); }catch(e){ st("Google Drive : "+(e.message||e),"err"); } };
+    $("resOuvre").onclick=()=>{ const i=document.createElement("input"); i.type="file"; i.accept=".json,application/json"; i.onchange=async()=>{ const f=i.files[0]; if(!f) return; try{ const pq2=valide(JSON.parse(await f.text())); await range(pq2); await montre(pq2); aLaMain(); st("✓ « "+f.name+" » : "+pq2.plans.length+" plan(s), gardé(s) dans le téléphone.","ok"); }catch(e){ st("Fichier non lu : "+(e.message||e),"err"); } }; i.click(); };
+    h.querySelectorAll("[data-o]").forEach(b=>b.onclick=async()=>{ const e=await DBR.get(b.dataset.o); if(e){ try{ localStorage.setItem(LS,e.cle); }catch(x){} await montre(e.pq); aLaMain(); } });
+    h.querySelectorAll("[data-s]").forEach(b=>b.onclick=async()=>{ if(!confirm("Retirer ces plans du téléphone ?")) return; await DBR.del(b.dataset.s); try{ await caches.delete("ign-"+b.dataset.s); }catch(e){} if(E.pq && cleDe(E.pq)===b.dataset.s){ E.pq=null; titre(); redessine(); } calques(true); }); }
   /* ---------- ouverture ---------- */
   function monte(){ if($("resVue")) return; const css=document.createElement("style");
     css.textContent="#resVue{position:fixed;inset:0;z-index:60;background:#1b1f24;display:none;flex-direction:column;color:#fff}"+
@@ -1676,12 +1739,17 @@ const RES=(()=>{ "use strict";
     gestes();
     if(PELG()) PELG().abonnes.add(g=>{ if(v.style.display==="none") return; if(E.suit && g){ const m=merc(g.lon,g.lat); E.cx=m[0]; E.cy=m[1]; } redessine(); }); }
   async function ouvre(){ monte(); const v=$("resVue"); v.style.display="flex"; try{ if(PELG()) PELG().demarre(); }catch(e){}
-    if(!E.pq){ let e=null; try{ const a=affCourante(); if(a) e=await DBR.get(a); if(!e){ const k=localStorage.getItem(LS); if(k) e=await DBR.get(k); } }catch(x){}
-      if(e && e.pq){ await montre(e.pq); return; } const pc=pqChantier(); if(pc){ await montre(pc); return; } cadre(); dessine(); titre(); calques(true); return; }
-    // autre chantier ouvert entre-temps : ses plans s'ils sont dans le téléphone
-    const a=affCourante(); if(a && E.pq.affaire!==a){ try{ const e=await DBR.get(a); if(e && e.pq){ await montre(e.pq); return; } }catch(x){} }
-    taille(); dessine(); }
-  return {ouvre, E, valide, montre, merc, range, choisit, prevus}; })();
+    // v271 : toujours les plans du chantier ouvert ; ceux d'une autre affaire seulement s'ils ont été choisis à la main pour ce chantier
+    const a=affCourante(), ch=chId();
+    if(E.pq && E.montrePour===ch && (E.choixPour===ch || (E.pq.affaire||"")===a)){ taille(); dessine(); return; }
+    let e=null; try{ if(a) e=await DBR.get(a); else { const k=localStorage.getItem(LS); if(k) e=await DBR.get(k); } }catch(x){}
+    if(e && e.pq){ await montre(e.pq); if(!a) st("Chantier sans n° d’affaire : derniers plans affichés ("+e.cle+")."); return; }
+    const pc=pqChantier(); if(pc){ await montre(pc); return; }
+    E.pq=null; E.cible=null; E.rel=null; E.imgs.clear(); E.vis.clear(); cadre(); dessine(); titre(); calques(true); }
+  const chId=()=>(PELC() && PELC().id)||"", aLaMain=()=>{ E.choixPour=chId(); };
+  // sondage d'une autre affaire que le chantier ouvert : confirmation avant de l'y enregistrer
+  function autreAffaire(s){ const a=affCourante(), b=String((E.pq && E.pq.affaire)||""); return !!a && !!b && a!==b && !confirm("Les plans affichés sont ceux de l’affaire "+b+", le chantier ouvert est "+a+".\nEnregistrer "+s.nom+" dans "+a+" quand même ?"); }
+  return {ouvre, E, valide, montre, merc, range, choisit, prevus, pqChantier, gardeFond, tuilesSite}; })();
 
 document.getElementById("bRes").onclick=()=>{ RES.ouvre().catch(e=>alert("Carte des réseaux : "+(e.message||e))); };
 </script>
